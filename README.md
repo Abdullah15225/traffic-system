@@ -133,3 +133,4 @@ The script logs average accumulated waiting seconds per departed vehicle, averag
 - Socket.IO clients authenticate with `{ "token": "<JWT>" }` and receive `traffic_data_stream`, `emergency_alert`, and `emergency_resolved` events.
 
 At each intersection, normal operation gives one lane green at a time, allocating a green duration using `minimum + (density / 100) * (maximum - minimum)`. A three-second yellow transition precedes a signal switch. Emergency priority takes precedence over manual control and forces the chosen emergency lane green while all other lanes are red. A camera/source outage or stale traffic payload activates a fixed-time fallback; recovery returns control to adaptive timing. Manual overrides are rejected during emergency priority and expire after the configured timeout or can be released earlier. `/api/health` reports a degraded status when MySQL is unavailable.
+# traffic-system
