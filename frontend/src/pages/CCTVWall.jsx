@@ -1,4 +1,15 @@
 import React, { useEffect, useState } from "react";
+import SimulatedCameraCanvas from "../components/SimulatedCameraCanvas.jsx";
+import CameraRelayPlayer from "../components/CameraRelayPlayer.jsx";
+import {
+  IconCamera,
+  IconCpu,
+  IconGlobe,
+  IconGrid,
+  IconPlay,
+  IconRefresh,
+  IconStop,
+} from "../components/Icons.jsx";
 
 export default function CCTVWall({
   lanes = [],
@@ -8,9 +19,12 @@ export default function CCTVWall({
   handleStartVisionEngine,
   handleStopVisionEngine,
   visionLoading,
+  isDemo = false,
+  onToast,
 }) {
   const [viewMode, setViewMode] = useState("quad"); // quad, master, northbound, southbound, eastbound, westbound
   const [streamKey, setStreamKey] = useState(Date.now());
+  const [failedStreams, setFailedStreams] = useState({});
   const [laneSources, setLaneSources] = useState({
     northbound: { mode: "laptop", value: "0", status: "" },
     southbound: { mode: "laptop", value: "0", status: "" },
@@ -25,8 +39,18 @@ export default function CCTVWall({
     { id: "cam-west", lane: "westbound", name: "CAM-04 [WEST]", color: "#f050b4", roi: "Left Quadrant Approach" },
   ];
 
+  const hasLiveFeed = (laneId) => (
+    Array.isArray(visionStatus?.streaming_lanes)
+      ? visionStatus.streaming_lanes.includes(laneId)
+      : Boolean(visionStatus?.streaming)
+  );
+  const feedLabel = (laneId) => {
+    if (!hasLiveFeed(laneId)) return "NO FEED";
+    return visionStatus?.source_types?.[laneId] === "replay" ? "VIDEO REPLAY" : "LIVE FEED";
+  };
+
   useEffect(() => {
-    if (!apiUrl || !session?.access_token) return;
+    if (isDemo || !apiUrl || !session?.access_token) return;
     fetch(`${apiUrl}/api/cameras`, {
       headers: { Authorization: `Bearer ${session.access_token}` },
     })
@@ -69,6 +93,16 @@ export default function CCTVWall({
       }));
       return;
     }
+    if (isDemo) {
+      setLaneSources((current) => ({
+        ...current,
+        [laneId]: { ...current[laneId], status: "Saved in demo session" },
+      }));
+      setFailedStreams((current) => ({ ...current, [laneId]: false }));
+      setStreamKey(Date.now());
+      onToast?.(`Saved source for ${laneId} in demo session.`, "success", "Camera Source");
+      return;
+    }
     try {
       const response = await fetch(`${apiUrl}/api/cameras/update`, {
         method: "POST",
@@ -84,6 +118,8 @@ export default function CCTVWall({
         ...current,
         [laneId]: { ...laneSource, status: "Saved to database" },
       }));
+      setFailedStreams((current) => ({ ...current, [laneId]: false }));
+      setStreamKey(Date.now());
     } catch (error) {
       setLaneSources((current) => ({
         ...current,
@@ -101,6 +137,16 @@ export default function CCTVWall({
       ...current,
       [laneId]: { ...current[laneId], status: "Uploading video…" },
     }));
+    if (isDemo) {
+      setLaneSources((current) => ({
+        ...current,
+        [laneId]: { ...current[laneId], status: "Saved in demo session" },
+      }));
+      setFailedStreams((current) => ({ ...current, [laneId]: false }));
+      setStreamKey(Date.now());
+      onToast?.(`Saved video for ${laneId} in demo session.`, "success", "Camera Source");
+      return;
+    }
     try {
       const response = await fetch(`${apiUrl}/api/cameras/upload`, {
         method: "POST",
@@ -113,6 +159,8 @@ export default function CCTVWall({
         ...current,
         [laneId]: { mode: "local", value: data.source_uri, status: "Uploaded and saved" },
       }));
+      setFailedStreams((current) => ({ ...current, [laneId]: false }));
+      setStreamKey(Date.now());
     } catch (error) {
       setLaneSources((current) => ({
         ...current,
@@ -159,11 +207,15 @@ export default function CCTVWall({
       return;
     }
 
+    setFailedStreams({});
+    setStreamKey(Date.now());
     handleStartVisionEngine(sources);
   };
 
   return (
     <div style={styles.container}>
+      <CameraRelayPlayer />
+
       {/* CCTV TOP BAR WITH VIEW MODE CONTROLS */}
       <section style={styles.topControlCard}>
         <div style={styles.topControlHeader}>
@@ -173,20 +225,25 @@ export default function CCTVWall({
           </div>
           <div style={{ display: "flex", gap: 10 }}>
             <button
-              onClick={() => setStreamKey(Date.now())}
-              style={styles.actionBtn}
+              onClick={() => {
+                setFailedStreams({});
+                setStreamKey(Date.now());
+              }}
+              style={{ ...styles.actionBtn, display: "inline-flex", alignItems: "center", gap: 6 }}
               title="Refresh all video streams"
             >
-              🔄 Refresh Streams
+              <IconRefresh size={13} /> Refresh Streams
             </button>
-            <a
-              href={`${apiUrl}/api/camera/frame?lane_id=${viewMode === "quad" ? "master" : viewMode}&token=${session?.access_token}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ ...styles.actionBtn, textDecoration: "none" }}
-            >
-              📸 High-Res Snapshot
-            </a>
+            {!isDemo && visionStatus?.streaming && (
+              <a
+                href={`${apiUrl}/api/camera/frame?lane_id=${viewMode === "quad" ? "master" : viewMode}&token=${session?.access_token}`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ ...styles.actionBtn, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}
+              >
+                <IconCamera size={13} /> High-Res Snapshot
+              </a>
+            )}
           </div>
         </div>
 
@@ -196,19 +253,25 @@ export default function CCTVWall({
             onClick={() => setViewMode("quad")}
             style={{
               ...styles.tabBtn,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
               ...(viewMode === "quad" ? styles.tabBtnActive : {}),
             }}
           >
-            🔲 4-Camera Quad Grid
+            <IconGrid size={13} /> 4-Camera Quad Grid
           </button>
           <button
             onClick={() => setViewMode("master")}
             style={{
               ...styles.tabBtn,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
               ...(viewMode === "master" ? styles.tabBtnActive : {}),
             }}
           >
-            🌐 Master Junction View
+            <IconGlobe size={13} /> Master Junction View
           </button>
           {CAMERAS_LIST.map((c) => (
             <button
@@ -216,10 +279,13 @@ export default function CCTVWall({
               onClick={() => setViewMode(c.lane)}
               style={{
                 ...styles.tabBtn,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
                 ...(viewMode === c.lane ? styles.tabBtnActive : {}),
               }}
             >
-              📷 {c.name}
+              <IconCamera size={13} /> {c.name}
             </button>
           ))}
         </div>
@@ -228,7 +294,7 @@ export default function CCTVWall({
       {/* VIDEO STREAMS VIEWPORT */}
       {viewMode === "quad" ? (
         /* 4-CAMERA QUAD GRID */
-        <section style={styles.quadGrid}>
+        <section className="cockpit-lanes-grid" style={{ gap: 16 }}>
           {CAMERAS_LIST.map((c) => {
             const laneData = lanes.find((l) => l.lane_id === c.lane);
             return (
@@ -244,9 +310,9 @@ export default function CCTVWall({
                   <span
                     style={{
                       ...styles.quadSignal,
-                      background: laneData?.signal_state === "GREEN" ? "#102f27" : "#38171d",
-                      color: laneData?.signal_state === "GREEN" ? "#55d99a" : "#ff727a",
-                      borderColor: laneData?.signal_state === "GREEN" ? "#1f6e59" : "#782a36",
+                      background: laneData?.signal_state === "GREEN" ? "var(--green-bg)" : "var(--red-bg)",
+                      color: laneData?.signal_state === "GREEN" ? "var(--green-text)" : "var(--red-text)",
+                      borderColor: laneData?.signal_state === "GREEN" ? "var(--green-border)" : "var(--red-border)",
                     }}
                   >
                     {laneData?.signal_state || "RED"}
@@ -255,14 +321,38 @@ export default function CCTVWall({
 
                 {/* VIDEO WRAPPER */}
                 <div style={styles.videoWrap}>
-                  <img
-                    src={`${apiUrl}/api/camera/stream?lane_id=${c.lane}&token=${session?.access_token}&k=${streamKey}`}
-                    alt={c.name}
-                    style={styles.streamImg}
-                  />
+                  {isDemo ? (
+                    <SimulatedCameraCanvas
+                      laneId={c.lane}
+                      camLabel={c.name}
+                      vehicleCount={laneData?.vehicle_count ?? 8}
+                      signalState={laneData?.signal_state || "RED"}
+                      emergencyDetected={Boolean(laneData?.emergency_detected)}
+                      accentColor={c.color}
+                    />
+                  ) : failedStreams[c.lane] ? (
+                    <div style={styles.cameraUnavailable}>Camera stream unavailable</div>
+                  ) : (
+                    <img
+                      src={`${apiUrl}/api/camera/stream?lane_id=${c.lane}&token=${session?.access_token}&k=${streamKey}`}
+                      alt={c.name}
+                      style={styles.streamImg}
+                      onError={() => setFailedStreams((prev) => ({ ...prev, [c.lane]: true }))}
+                    />
+                  )}
                   <div style={styles.streamOverlayTop}>
-                    <span style={styles.liveBadge}>
-                      <span style={styles.pulseDot} /> 20 FPS
+                    <span style={{
+                      ...styles.liveBadge,
+                      color: isDemo ? "var(--text-accent)" : hasLiveFeed(c.lane) ? "var(--green-text)" : "var(--red-text)",
+                      borderColor: isDemo ? "var(--border-tab)" : hasLiveFeed(c.lane) ? "var(--green-border)" : "var(--red-border)",
+                      background: isDemo ? "var(--bg-pill)" : hasLiveFeed(c.lane) ? "var(--green-bg-alt)" : "var(--red-bg-alt)",
+                    }}>
+                      {!isDemo && <span style={{
+                        ...styles.pulseDot,
+                        background: hasLiveFeed(c.lane) ? "var(--green-text)" : "var(--red-text)",
+                        boxShadow: "none",
+                      }} />}
+                      {isDemo ? "SIMULATION" : feedLabel(c.lane)}
                     </span>
                     <span style={styles.vehCountBadge}>
                       {laneData ? `${laneData.vehicle_count} veh` : "0 veh"}
@@ -272,7 +362,7 @@ export default function CCTVWall({
 
                 {/* TILE FOOTER */}
                 <div style={styles.quadTileFooter}>
-                  <span style={{ color: "#7790b0", fontSize: 11 }}>ROI: {c.roi}</span>
+                  <span style={{ color: "var(--text-muted-alt)", fontSize: 11 }}>ROI: {c.roi}</span>
                   <span style={{ fontWeight: 800, fontSize: 11, color: c.color }}>
                     Density: {laneData ? `${Number(laneData.density).toFixed(1)}%` : "0.0%"}
                   </span>
@@ -285,14 +375,55 @@ export default function CCTVWall({
         /* SINGLE FOCUS STREAM (MASTER OVERVIEW OR SELECTED LANE) */
         <section style={styles.singleStreamCard}>
           <div style={styles.videoWrapLarge}>
-            <img
-              src={`${apiUrl}/api/camera/stream?${viewMode === "master" ? "camera_id=master" : `lane_id=${viewMode}`}&token=${session?.access_token}&k=${streamKey}`}
-              alt="Focused Camera Feed"
-              style={styles.streamImg}
-            />
+            {(() => {
+              const focusCam = CAMERAS_LIST.find((c) => c.lane === viewMode);
+              const focusLane = lanes.find((l) => l.lane_id === viewMode);
+              if (isDemo) {
+                return (
+                  <SimulatedCameraCanvas
+                    laneId={viewMode === "master" ? "northbound" : viewMode}
+                    camLabel={focusCam?.name || "MASTER JUNCTION"}
+                    vehicleCount={focusLane?.vehicle_count ?? 14}
+                    signalState={focusLane?.signal_state || "GREEN"}
+                    emergencyDetected={Boolean(focusLane?.emergency_detected)}
+                    accentColor={focusCam?.color || "#71b8fa"}
+                    isMaster={viewMode === "master"}
+                  />
+                );
+              }
+              if (failedStreams[viewMode]) {
+                return <div style={styles.cameraUnavailable}>Camera stream unavailable</div>;
+              }
+              return (
+                <img
+                  src={`${apiUrl}/api/camera/stream?${viewMode === "master" ? "camera_id=master" : `lane_id=${viewMode}`}&token=${session?.access_token}&k=${streamKey}`}
+                  alt="Focused Camera Feed"
+                  style={styles.streamImg}
+                  onError={() => setFailedStreams((prev) => ({ ...prev, [viewMode]: true }))}
+                />
+              );
+            })()}
             <div style={styles.streamOverlayTop}>
-              <span style={styles.liveBadge}>
-                <span style={styles.pulseDot} /> LIVE STREAMING
+              <span style={{
+                ...styles.liveBadge,
+                color: isDemo ? "var(--text-accent)" : (viewMode === "master" ? visionStatus?.streaming : hasLiveFeed(viewMode)) ? "var(--green-text)" : "var(--red-text)",
+                borderColor: isDemo ? "var(--border-tab)" : (viewMode === "master" ? visionStatus?.streaming : hasLiveFeed(viewMode)) ? "var(--green-border)" : "var(--red-border)",
+                background: isDemo ? "var(--bg-pill)" : (viewMode === "master" ? visionStatus?.streaming : hasLiveFeed(viewMode)) ? "var(--green-bg-alt)" : "var(--red-bg-alt)",
+              }}>
+                {!isDemo && <span style={{
+                  ...styles.pulseDot,
+                  background: (viewMode === "master" ? visionStatus?.streaming : hasLiveFeed(viewMode)) ? "var(--green-text)" : "var(--red-text)",
+                  boxShadow: "none",
+                }} />}
+                {isDemo
+                  ? "SIMULATION"
+                  : viewMode === "master"
+                    ? visionStatus?.streaming
+                      ? Object.values(visionStatus?.source_types || {}).every((type) => type === "replay")
+                        ? "VIDEO REPLAY"
+                        : "CAMERA FEEDS"
+                      : "NO FEEDS"
+                    : feedLabel(viewMode)}
               </span>
               <span style={styles.vehCountBadge}>
                 {viewMode === "master" ? "Master Junction Overview" : CAMERAS_LIST.find((c) => c.lane === viewMode)?.name}
@@ -306,7 +437,21 @@ export default function CCTVWall({
       <section style={styles.engineCard}>
         <div style={styles.engineHeader}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={styles.engineIcon}>🧠</span>
+            <span
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 10,
+                background: "var(--bg-card-elevated)",
+                border: "1px solid var(--border-elevated)",
+                color: "var(--text-accent)",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <IconCpu size={20} />
+            </span>
             <div>
               <h3 style={styles.engineTitle}>AI Vision & Perception Engine</h3>
               <p style={styles.engineSubtitle}>YOLOv8 deep learning perception pipeline for multi-lane detection</p>
@@ -316,16 +461,16 @@ export default function CCTVWall({
           <span
             style={{
               ...styles.engineStatusPill,
-              background: visionStatus?.running ? "#0d241d" : "#241217",
-              color: visionStatus?.running ? "#55d99a" : "#ff727a",
-              borderColor: visionStatus?.running ? "#1e5244" : "#592b34",
+              background: visionStatus?.running ? "var(--green-bg-alt)" : "var(--red-bg-alt)",
+              color: visionStatus?.running ? "var(--green-text)" : "var(--red-text)",
+              borderColor: visionStatus?.running ? "var(--green-border-engine)" : "var(--red-border-engine)",
             }}
           >
             {visionStatus?.running ? `ONLINE (PID ${visionStatus.pid})` : "ENGINE STOPPED"}
           </span>
         </div>
 
-        <div style={styles.laneSourceGrid}>
+        <div className="kpi-equal-grid">
           {CAMERAS_LIST.map((camera) => {
             const laneSource = laneSources[camera.lane];
             return (
@@ -413,28 +558,40 @@ export default function CCTVWall({
 
         <div style={styles.btnRow}>
           {!visionStatus?.running ? (
-            <button disabled={visionLoading} onClick={handleApplySources} style={styles.startBtn}>
-              {visionLoading ? "Starting Engines…" : "▶ Start All Lane Cameras"}
+            <button
+              disabled={visionLoading}
+              onClick={handleApplySources}
+              style={{ ...styles.startBtn, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+            >
+              <IconPlay size={13} /> {visionLoading ? "Starting Engines…" : "Start All Lane Cameras"}
             </button>
           ) : (
             <>
-              <button disabled={visionLoading} onClick={handleStopVisionEngine} style={styles.stopBtn}>
-                {visionLoading ? "Stopping…" : "⏹ Stop Vision Engine"}
+              <button
+                disabled={visionLoading}
+                onClick={handleStopVisionEngine}
+                style={{ ...styles.stopBtn, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+              >
+                <IconStop size={13} /> {visionLoading ? "Stopping…" : "Stop Vision Engine"}
               </button>
-              <button disabled={visionLoading} onClick={handleApplySources} style={styles.switchBtn}>
-                {visionLoading ? "Applying…" : "🔄 Apply & Restart Lane Sources"}
+              <button
+                disabled={visionLoading}
+                onClick={handleApplySources}
+                style={{ ...styles.switchBtn, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+              >
+                <IconRefresh size={13} /> {visionLoading ? "Applying…" : "Apply & Restart Lane Sources"}
               </button>
             </>
           )}
         </div>
 
         <div style={styles.classesBadgeRow}>
-          <span style={styles.classBadge}>🚗 Cars</span>
-          <span style={styles.classBadge}>🚌 Buses</span>
-          <span style={styles.classBadge}>🚚 Trucks</span>
-          <span style={styles.classBadge}>🏍️ Motorcycles</span>
-          <span style={{ ...styles.classBadge, borderColor: "#ff727a", color: "#ff9ea5" }}>
-            🚑 Emergency (Priority)
+          <span style={styles.classBadge}>Class: Cars</span>
+          <span style={styles.classBadge}>Class: Buses</span>
+          <span style={styles.classBadge}>Class: Trucks</span>
+          <span style={styles.classBadge}>Class: Motorcycles</span>
+          <span style={{ ...styles.classBadge, borderColor: "var(--red-border)", color: "var(--red-text)", background: "var(--red-bg)" }}>
+            Priority: Emergency Vehicles
           </span>
         </div>
       </section>
@@ -450,13 +607,14 @@ const styles = {
     gap: 24,
   },
   topControlCard: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "18px 22px",
     display: "flex",
     flexDirection: "column",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   topControlHeader: {
     display: "flex",
@@ -468,21 +626,21 @@ const styles = {
   eyebrow: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#71b8fa",
+    color: "var(--text-accent)",
     letterSpacing: 1.2,
   },
   pageTitle: {
     margin: "3px 0 0",
     fontSize: 18,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   actionBtn: {
     padding: "7px 14px",
     borderRadius: 7,
-    border: "1px solid #2d415e",
-    background: "#162842",
-    color: "#d0e1f7",
+    border: "1px solid var(--border-btn)",
+    background: "var(--bg-action-btn)",
+    color: "var(--text-btn-action)",
     fontSize: 11,
     fontWeight: 700,
     cursor: "pointer",
@@ -495,19 +653,19 @@ const styles = {
   tabBtn: {
     padding: "8px 14px",
     borderRadius: 8,
-    border: "1px solid #22344d",
-    background: "#101d30",
-    color: "#8fa8c9",
+    border: "1px solid var(--border-tab)",
+    background: "var(--bg-tab)",
+    color: "var(--text-secondary-alt)",
     fontSize: 12,
     fontWeight: 700,
     cursor: "pointer",
     transition: "all .15s ease",
   },
   tabBtnActive: {
-    background: "#223d66",
-    color: "#ffffff",
-    borderColor: "#4a7ab8",
-    boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+    background: "var(--bg-tab-active)",
+    color: "var(--text-tab-active)",
+    borderColor: "var(--border-tab-active)",
+    boxShadow: "var(--shadow-tab-active)",
   },
   quadGrid: {
     display: "grid",
@@ -515,13 +673,14 @@ const styles = {
     gap: 18,
   },
   quadTile: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "14px",
     display: "flex",
     flexDirection: "column",
     gap: 10,
+    boxShadow: "var(--shadow-card)",
   },
   quadTileHeader: {
     display: "flex",
@@ -546,14 +705,15 @@ const styles = {
     aspectRatio: "16 / 9",
     borderRadius: 8,
     overflow: "hidden",
-    background: "#050b14",
-    border: "1px solid #1a2a40",
+    background: "var(--bg-camera-frame)",
+    border: "1px solid var(--border-subtle)",
   },
   singleStreamCard: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "16px",
+    boxShadow: "var(--shadow-card)",
   },
   videoWrapLarge: {
     position: "relative",
@@ -562,14 +722,23 @@ const styles = {
     maxHeight: 560,
     borderRadius: 10,
     overflow: "hidden",
-    background: "#050b14",
-    border: "1px solid #1a2a40",
+    background: "var(--bg-camera-frame)",
+    border: "1px solid var(--border-subtle)",
   },
   streamImg: {
     width: "100%",
     height: "100%",
     objectFit: "contain",
     display: "block",
+  },
+  cameraUnavailable: {
+    display: "grid",
+    placeItems: "center",
+    width: "100%",
+    height: "100%",
+    color: "var(--text-muted)",
+    fontSize: 13,
+    background: "var(--bg-camera-frame)",
   },
   streamOverlayTop: {
     position: "absolute",
@@ -617,13 +786,14 @@ const styles = {
     paddingTop: 4,
   },
   engineCard: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "20px 24px",
     display: "flex",
     flexDirection: "column",
     gap: 18,
+    boxShadow: "var(--shadow-card)",
   },
   engineHeader: {
     display: "flex",
@@ -639,12 +809,12 @@ const styles = {
     margin: 0,
     fontSize: 17,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   engineSubtitle: {
     margin: "3px 0 0",
     fontSize: 11,
-    color: "#7790b0",
+    color: "var(--text-muted-alt)",
   },
   engineStatusPill: {
     padding: "5px 12px",
@@ -666,14 +836,14 @@ const styles = {
   inputLabel: {
     fontSize: 11,
     fontWeight: 800,
-    color: "#7e97b8",
+    color: "var(--text-muted)",
   },
   selectInput: {
     padding: "10px 14px",
     borderRadius: 8,
-    border: "1px solid #283d5a",
-    background: "#121f33",
-    color: "#ffffff",
+    border: "1px solid var(--border-input)",
+    background: "var(--bg-input)",
+    color: "var(--text-strong)",
     fontSize: 13,
     outline: "none",
   },
@@ -682,9 +852,9 @@ const styles = {
     width: "100%",
     padding: "10px 14px",
     borderRadius: 8,
-    border: "1px solid #283d5a",
-    background: "#121f33",
-    color: "#ffffff",
+    border: "1px solid var(--border-input)",
+    background: "var(--bg-input)",
+    color: "var(--text-strong)",
     fontSize: 13,
     outline: "none",
   },
@@ -701,7 +871,7 @@ const styles = {
     padding: 12,
     borderRadius: 10,
     border: "1px solid",
-    background: "#101d30",
+    background: "var(--bg-card-inner)",
   },
   laneSourceHeader: {
     display: "flex",
@@ -711,11 +881,11 @@ const styles = {
   laneSourceSub: {
     marginTop: 2,
     fontSize: 9,
-    color: "#7790b0",
+    color: "var(--text-muted-alt)",
   },
   fileInput: {
     width: "100%",
-    color: "#a4c2e6",
+    color: "var(--text-link-soft)",
     fontSize: 11,
   },
   laneSourceActions: {
@@ -727,16 +897,16 @@ const styles = {
     width: "100%",
     padding: "8px",
     borderRadius: 7,
-    border: "1px solid #334e73",
-    background: "#182c47",
-    color: "#d9e7f7",
+    border: "1px solid var(--border-btn-alt)",
+    background: "var(--bg-save-source-btn)",
+    color: "var(--text-btn-save)",
     fontWeight: 750,
     fontSize: 11,
     cursor: "pointer",
   },
   sourceStatus: {
     minHeight: 14,
-    color: "#55d99a",
+    color: "var(--green-text)",
     fontSize: 10,
   },
   btnRow: {
@@ -770,16 +940,16 @@ const styles = {
     flex: 1,
     padding: "12px",
     borderRadius: 8,
-    border: "1px solid #334e73",
-    background: "#182c47",
-    color: "#e2ecf8",
+    border: "1px solid var(--border-btn-alt)",
+    background: "var(--bg-save-source-btn)",
+    color: "var(--text-primary)",
     fontWeight: 700,
     fontSize: 13,
     cursor: "pointer",
   },
   metaBox: {
-    background: "#101d30",
-    border: "1px solid #1e314d",
+    background: "var(--bg-card-inner)",
+    border: "1px solid var(--border-card-inner)",
     borderRadius: 8,
     padding: "12px 14px",
     display: "flex",
@@ -792,11 +962,11 @@ const styles = {
     fontSize: 11,
   },
   metaKey: {
-    color: "#6b83a2",
+    color: "var(--text-label)",
     fontWeight: 700,
   },
   metaVal: {
-    color: "#d0deed",
+    color: "var(--text-body)",
     fontWeight: 700,
   },
   classesBadgeRow: {
@@ -808,10 +978,10 @@ const styles = {
   classBadge: {
     padding: "5px 10px",
     borderRadius: 14,
-    background: "#101d30",
-    border: "1px solid #203550",
+    background: "var(--bg-pill)",
+    border: "1px solid var(--border-pill)",
     fontSize: 11,
-    color: "#9ab2d0",
+    color: "var(--text-secondary)",
     fontWeight: 650,
   },
 };

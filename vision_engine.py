@@ -23,6 +23,7 @@ EMERGENCY_CLASS_NAMES = {"ambulance", "police", "fire_engine"}
 EMERGENCY_CONFIDENCE = 0.75
 LOW_AI_CONFIDENCE = 0.75
 RETRY_DELAYS_SECONDS = (1, 2, 4)
+VISION_MAX_FPS = max(1.0, float(os.getenv("VISION_MAX_FPS", "10")))
 
 # Default 4-lane configuration (normalized ROI polygons 0.0 to 1.0 relative to frame size)
 DEFAULT_LANE_CONFIG = {
@@ -350,7 +351,10 @@ def run_multi_camera(lane_config: dict[str, dict[str, Any]], camera_sources: dic
                     except Exception:
                         pass
 
-            target_frame_delay = min(frame_delays.values(), default=1.0 / 25.0)
+            target_frame_delay = max(
+                1.0 / VISION_MAX_FPS,
+                min(frame_delays.values(), default=1.0 / 25.0),
+            )
             delay = target_frame_delay - (time.monotonic() - started)
             if delay > 0:
                 time.sleep(delay)
@@ -602,7 +606,7 @@ def run() -> None:
                     logger.error("Failed to send vision traffic update: %s", err)
 
             # Stream live annotated camera frames (master + 4 individual lane cameras) at ~15-20 FPS
-            if now - last_frame_post >= 0.05:
+            if now - last_frame_post >= 1.0 / VISION_MAX_FPS:
                 last_frame_post = now
                 files_payload = {}
 
@@ -665,7 +669,7 @@ def run() -> None:
                 except Exception:
                     pass
 
-            delay = frame_delay - (time.monotonic() - started)
+            delay = max(frame_delay, 1.0 / VISION_MAX_FPS) - (time.monotonic() - started)
             if delay > 0:
                 time.sleep(delay)
 

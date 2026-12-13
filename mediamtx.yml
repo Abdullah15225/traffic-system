@@ -1,0 +1,29 @@
+logLevel: info
+
+rtsp: yes
+rtspAddress: :8554
+rtmp: yes
+rtmpAddress: :1935
+srt: yes
+srtAddress: :8890
+
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsAllowOrigins:
+  - http://127.0.0.1:5173
+  - http://localhost:5173
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcAdditionalHosts:
+  - 127.0.0.1
+  - localhost
+webrtcAllowOrigins:
+  - http://127.0.0.1:5173
+  - http://localhost:5173
+
+paths:
+  junction-cam:
+    source: publisher

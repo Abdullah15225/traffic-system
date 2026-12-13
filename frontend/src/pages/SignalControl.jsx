@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { IconRefresh, IconSliders } from "../components/Icons.jsx";
+import DispatchEventReview from "../components/DispatchEventReview.jsx";
 
 export default function SignalControl({
   lanes = [],
@@ -6,14 +8,29 @@ export default function SignalControl({
   session,
   sendControl,
   busyLane,
+  onConfirmDispatchEvent,
+  isDemo = false,
+  demoHandlers,
 }) {
   const [lanesConfig, setLanesConfig] = useState([]);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [editingLane, setEditingLane] = useState(null);
   const [editForm, setEditForm] = useState({ capacity: 30, min_green_seconds: 10, max_green_seconds: 60 });
   const [saveStatus, setSaveStatus] = useState("");
+  const [dispatchEvents, setDispatchEvents] = useState([]);
+  const [controllerStatus, setControllerStatus] = useState({
+    provider: "simulator",
+    label: "Software simulator",
+    status: "active",
+    message: "No physical signal controller is connected.",
+  });
 
   const fetchLanesConfig = async () => {
+    if (isDemo) {
+      setLanesConfig(lanes);
+      setLoadingConfig(false);
+      return;
+    }
     try {
       setLoadingConfig(true);
       const res = await fetch(`${apiUrl}/api/lanes/details`, {
@@ -32,7 +49,73 @@ export default function SignalControl({
 
   useEffect(() => {
     fetchLanesConfig();
-  }, []);
+  }, [isDemo]);
+
+  useEffect(() => {
+    if (isDemo || !apiUrl || !session?.access_token) {
+      setControllerStatus({
+        provider: "simulator",
+        label: "Software simulator",
+        status: "active",
+        message: "Demo mode only; no physical signal controller is connected.",
+      });
+      return undefined;
+    }
+    let active = true;
+    fetch(`${apiUrl}/api/controller/status`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Controller status is unavailable.");
+        if (active) setControllerStatus(data);
+      })
+      .catch((error) => {
+        if (active) {
+          setControllerStatus({
+            provider: "unavailable",
+            label: "Controller status unavailable",
+            status: "error",
+            message: error.message,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiUrl, isDemo, session?.access_token]);
+
+  useEffect(() => {
+    if (isDemo || !apiUrl || !session?.access_token) {
+      setDispatchEvents([]);
+      return undefined;
+    }
+    let active = true;
+    const loadEvents = async () => {
+      try {
+        const response = await fetch(`${apiUrl}/api/dispatch/events`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Dispatch events are unavailable.");
+        if (active) setDispatchEvents(data.events || []);
+      } catch (error) {
+        if (active) console.error("Failed to load dispatch events:", error);
+      }
+    };
+    loadEvents();
+    const interval = setInterval(loadEvents, 8000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [apiUrl, isDemo, session?.access_token]);
+
+  useEffect(() => {
+    if (isDemo && lanes.length > 0 && !editingLane) {
+      setLanesConfig(lanes);
+    }
+  }, [isDemo, lanes, editingLane]);
 
   const handleEditClick = (lane) => {
     setEditingLane(lane.lane_id);
@@ -44,6 +127,13 @@ export default function SignalControl({
   };
 
   const handleSaveClick = async (laneId) => {
+    if (isDemo && demoHandlers?.updateLaneConfig) {
+      demoHandlers.updateLaneConfig(laneId, editForm);
+      setSaveStatus(`Saved ${laneId} timing bounds (Demo Mode).`);
+      setEditingLane(null);
+      setTimeout(() => setSaveStatus(""), 4000);
+      return;
+    }
     try {
       setSaveStatus(`Saving ${laneId}...`);
       const res = await fetch(`${apiUrl}/api/lanes/update`, {
@@ -79,12 +169,16 @@ export default function SignalControl({
         <div style={styles.cardHeader}>
           <div>
             <span style={styles.eyebrow}>TIMING & PHASE ARCHITECTURE</span>
-            <h3 style={styles.cardTitle}>4-Phase Dual-Ring Sequence Controller</h3>
+            <h3 style={styles.cardTitle}>Four-Approach Signal Sequence</h3>
+            <p style={{ margin: "6px 0 0", color: "var(--text-sub)", fontSize: 11 }}>
+              {controllerStatus.label} · {controllerStatus.message}
+              {controllerStatus.dispatch_mqtt && ` Dispatch MQTT: ${controllerStatus.dispatch_mqtt.state}.`}
+            </p>
           </div>
-          <span style={styles.cycleBadge}>NEMA TS-2 COMPLIANT CONTROLLER</span>
+          <span style={styles.cycleBadge}>SOFTWARE SIGNAL CONTROL</span>
         </div>
 
-        <div style={styles.phaseRingRow}>
+        <div className="kpi-equal-grid">
           {["northbound", "eastbound", "southbound", "westbound"].map((id, idx) => {
             const laneData = lanes.find((l) => l.lane_id === id);
             const isGreen = laneData?.signal_state === "GREEN";
@@ -95,8 +189,8 @@ export default function SignalControl({
                 key={id}
                 style={{
                   ...styles.phaseNode,
-                  borderColor: isGreen ? "#55d99a" : isYellow ? "#f0bd61" : "#22354e",
-                  background: isGreen ? "#0e2c22" : isYellow ? "#2a2211" : "#101d30",
+                  borderColor: isGreen ? "var(--green-text)" : isYellow ? "var(--yellow-text)" : "var(--border-tab)",
+                  background: isGreen ? "var(--green-bg-phase)" : isYellow ? "var(--yellow-bg-alt)" : "var(--bg-card-inner)",
                   boxShadow: isGreen ? "0 0 16px rgba(85,217,154,0.25)" : "none",
                 }}
               >
@@ -105,7 +199,7 @@ export default function SignalControl({
                 <div
                   style={{
                     ...styles.phaseStatusPill,
-                    color: isGreen ? "#55d99a" : isYellow ? "#f0bd61" : "#ff727a",
+                    color: isGreen ? "var(--green-text)" : isYellow ? "var(--yellow-text)" : "var(--red-text)",
                   }}
                 >
                   {laneData?.signal_state || "RED"}
@@ -118,6 +212,24 @@ export default function SignalControl({
           })}
         </div>
       </section>
+
+      {!isDemo && (
+        <section style={styles.card}>
+          <div style={styles.cardHeader}>
+            <div>
+              <span style={styles.eyebrow}>REST / MQTT DISPATCH</span>
+              <h3 style={styles.cardTitle}>Incoming Priority Requests</h3>
+            </div>
+            <span style={styles.readOnlyNote}>
+              Review only until explicitly confirmed; software simulation, no hardware output.
+            </span>
+          </div>
+          <DispatchEventReview
+            events={dispatchEvents}
+            onConfirm={onConfirmDispatchEvent}
+          />
+        </section>
+      )}
 
       {/* LANE CONFIGURATION TABLE (MYSQL BACKED) */}
       <section style={styles.card}>
@@ -149,7 +261,7 @@ export default function SignalControl({
 
                 return (
                   <tr key={lane.lane_id} style={styles.tr}>
-                    <td style={{ ...styles.td, fontFamily: "monospace", color: "#71b8fa", fontWeight: 700 }}>
+                    <td style={{ ...styles.td, fontFamily: "monospace", color: "var(--text-accent)", fontWeight: 700 }}>
                       {lane.lane_id}
                     </td>
                     <td style={styles.td}>{lane.name}</td>
@@ -196,8 +308,8 @@ export default function SignalControl({
                           borderRadius: 10,
                           fontSize: 10,
                           fontWeight: 800,
-                          background: liveLane?.signal_state === "GREEN" ? "#102f27" : "#38171d",
-                          color: liveLane?.signal_state === "GREEN" ? "#55d99a" : "#ff727a",
+                          background: liveLane?.signal_state === "GREEN" ? "var(--green-bg)" : "var(--red-bg)",
+                          color: liveLane?.signal_state === "GREEN" ? "var(--green-text)" : "var(--red-text)",
                         }}
                       >
                         {liveLane?.signal_state || "RED"}
@@ -222,9 +334,9 @@ export default function SignalControl({
                       ) : (
                         <button
                           onClick={() => handleEditClick(lane)}
-                          style={styles.editBtn}
+                          style={{ ...styles.editBtn, display: "inline-flex", alignItems: "center", gap: 6 }}
                         >
-                          ⚙️ Configure
+                          <IconSliders size={13} /> Configure
                         </button>
                       )}
                     </td>
@@ -249,20 +361,20 @@ export default function SignalControl({
                 intersection_id: "demo-junction",
               }, "global")
             }
-            style={styles.resumeGlobalBtn}
+            style={{ ...styles.resumeGlobalBtn, display: "inline-flex", alignItems: "center", gap: 8 }}
           >
-            ⚡ Release All Overrides · Resume AI Control
+            <IconRefresh size={13} /> Release All Overrides · Resume AI Control
           </button>
         </div>
 
-        <div style={styles.overrideGrid}>
+        <div className="kpi-equal-grid">
           {lanes.map((lane) => {
             const isBusy = busyLane === `demo-junction:${lane.lane_id}`;
             return (
               <div key={lane.lane_id} style={styles.overrideCard}>
                 <div style={styles.overrideCardTop}>
                   <h4 style={styles.overrideLaneName}>{lane.lane_id.toUpperCase()}</h4>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: "#8fa8c9" }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "var(--text-secondary-alt)" }}>
                     Mode: {lane.control_mode}
                   </span>
                 </div>
@@ -311,13 +423,14 @@ const styles = {
     gap: 24,
   },
   card: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "20px 24px",
     display: "flex",
     flexDirection: "column",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   cardHeader: {
     display: "flex",
@@ -326,33 +439,42 @@ const styles = {
     flexWrap: "wrap",
     gap: 12,
   },
+  readOnlyNote: {
+    padding: "8px 12px",
+    borderRadius: 8,
+    background: "var(--bg-status-box)",
+    border: "1px solid var(--border-elevated)",
+    color: "var(--text-nav-badge)",
+    fontSize: 11,
+    fontWeight: 650,
+  },
   eyebrow: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#71b8fa",
+    color: "var(--text-accent)",
     letterSpacing: 1.2,
   },
   cardTitle: {
     margin: "3px 0 0",
     fontSize: 17,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   cycleBadge: {
     fontSize: 10,
     fontWeight: 800,
-    color: "#55d99a",
-    background: "rgba(85,217,154,0.08)",
-    border: "1px solid rgba(85,217,154,0.25)",
+    color: "var(--green-text)",
+    background: "var(--bg-cycle-badge)",
+    border: "1px solid var(--border-cycle-badge)",
     padding: "5px 12px",
     borderRadius: 16,
   },
   saveAlert: {
     fontSize: 11,
     fontWeight: 800,
-    color: "#55d99a",
-    background: "#102f27",
-    border: "1px solid #1f6e59",
+    color: "var(--green-text)",
+    background: "var(--green-bg)",
+    border: "1px solid var(--green-border)",
     padding: "4px 10px",
     borderRadius: 8,
   },
@@ -375,13 +497,13 @@ const styles = {
   phaseNumber: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#6b87aa",
+    color: "var(--text-label-alt)",
     letterSpacing: 0.8,
   },
   phaseTitle: {
     fontSize: 14,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   phaseStatusPill: {
     fontSize: 12,
@@ -390,7 +512,7 @@ const styles = {
   },
   phaseTimeSub: {
     fontSize: 10,
-    color: "#7790b0",
+    color: "var(--text-muted-alt)",
   },
   tableWrap: {
     overflowX: "auto",
@@ -401,39 +523,39 @@ const styles = {
     textAlign: "left",
   },
   thRow: {
-    borderBottom: "1px solid #1a2a40",
+    borderBottom: "1px solid var(--border-subtle)",
   },
   th: {
     padding: "10px 12px",
     fontSize: 10,
     fontWeight: 800,
-    color: "#6b83a2",
+    color: "var(--text-label)",
     letterSpacing: 0.8,
   },
   tr: {
-    borderBottom: "1px solid #142033",
+    borderBottom: "1px solid var(--border-row)",
   },
   td: {
     padding: "12px",
     fontSize: 12,
-    color: "#d0deed",
+    color: "var(--text-body)",
   },
   inlineInput: {
     width: 60,
     padding: "4px 8px",
     borderRadius: 6,
-    border: "1px solid #334d70",
-    background: "#142236",
-    color: "#ffffff",
+    border: "1px solid var(--border-inline-input)",
+    background: "var(--bg-inline-input)",
+    color: "var(--text-strong)",
     fontSize: 12,
     outline: "none",
   },
   editBtn: {
     padding: "5px 10px",
     borderRadius: 6,
-    border: "1px solid #2d415e",
-    background: "#162840",
-    color: "#a4c2e6",
+    border: "1px solid var(--border-btn)",
+    background: "var(--bg-edit-btn)",
+    color: "var(--text-link-soft)",
     fontSize: 11,
     fontWeight: 700,
     cursor: "pointer",
@@ -451,18 +573,18 @@ const styles = {
   cancelBtn: {
     padding: "5px 10px",
     borderRadius: 6,
-    border: "1px solid #3a4b64",
+    border: "1px solid var(--border-cancel-btn)",
     background: "transparent",
-    color: "#9cb1cc",
+    color: "var(--text-cancel-btn)",
     fontSize: 11,
     cursor: "pointer",
   },
   resumeGlobalBtn: {
     padding: "9px 16px",
     borderRadius: 8,
-    border: "1px solid #287a67",
-    background: "#13382f",
-    color: "#55d99a",
+    border: "1px solid var(--green-border-btn)",
+    background: "var(--green-bg-btn-alt)",
+    color: "var(--green-text)",
     fontWeight: 800,
     fontSize: 12,
     cursor: "pointer",
@@ -473,8 +595,8 @@ const styles = {
     gap: 14,
   },
   overrideCard: {
-    background: "#101d30",
-    border: "1px solid #1f3350",
+    background: "var(--bg-card-inner)",
+    border: "1px solid var(--border-card-inner)",
     borderRadius: 10,
     padding: "14px",
     display: "flex",
@@ -490,7 +612,7 @@ const styles = {
     margin: 0,
     fontSize: 13,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   overrideBtnsRow: {
     display: "grid",
