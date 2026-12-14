@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS camera (
   camera_id VARCHAR(100) NOT NULL,
   lane_id VARCHAR(100) NOT NULL,
   source_uri VARCHAR(512) NOT NULL,
+  latitude DECIMAL(10, 7) NULL,
+  longitude DECIMAL(10, 7) NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (camera_id),
@@ -128,6 +130,25 @@ CREATE TABLE IF NOT EXISTS emergency_vehicle_log (
   CONSTRAINT fk_emergency_lane FOREIGN KEY (lane_id)
     REFERENCES lane (lane_id) ON DELETE CASCADE,
   CONSTRAINT chk_emergency_confidence CHECK (confidence BETWEEN 0 AND 1)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS dispatch_event_log (
+  dispatch_event_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  intersection_id VARCHAR(80) NOT NULL,
+  incident_id VARCHAR(128) NOT NULL,
+  unit_type VARCHAR(80) NOT NULL,
+  approach_direction VARCHAR(20) NOT NULL,
+  eta_seconds INT UNSIGNED NOT NULL,
+  priority_level TINYINT UNSIGNED NOT NULL,
+  clear_event BOOLEAN NOT NULL DEFAULT FALSE,
+  source ENUM('REST', 'MQTT') NOT NULL,
+  received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (dispatch_event_id),
+  KEY idx_dispatch_intersection_time (intersection_id, received_at),
+  KEY idx_dispatch_incident (incident_id),
+  CONSTRAINT fk_dispatch_intersection FOREIGN KEY (intersection_id)
+    REFERENCES intersection (intersection_id) ON DELETE CASCADE,
+  CONSTRAINT chk_dispatch_priority CHECK (priority_level BETWEEN 1 AND 5)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS system_alert_log (

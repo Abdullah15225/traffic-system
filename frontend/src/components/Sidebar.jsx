@@ -1,46 +1,90 @@
 import React, { useState, useEffect } from "react";
+import ThemeToggle from "./ThemeToggle.jsx";
+import {
+  IconActivity,
+  IconAlert,
+  IconCamera,
+  IconChart,
+  IconDatabase,
+  IconMapPin,
+  IconPower,
+  IconTrafficSignal,
+} from "./Icons.jsx";
 
-export default function Sidebar({ activePage, setActivePage, session, onSignOut, alertsCount = 0 }) {
-  const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
+export default function Sidebar({
+  activePage,
+  setActivePage,
+  session,
+  onSignOut,
+  alertsCount = 0,
+  theme = "dark",
+  onToggleTheme,
+  connection = "connecting",
+  mapEnabled = false,
+}) {
+  const [currentTime, setCurrentTime] = useState(
+    new Date().toLocaleTimeString([], { hour12: false })
+  );
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setCurrentTime(new Date().toLocaleTimeString());
+      setCurrentTime(new Date().toLocaleTimeString([], { hour12: false }));
     }, 1000);
     return () => clearInterval(timer);
   }, []);
 
   const navItems = [
-    { id: "operations", label: "Live Operations", icon: "📊", badge: null },
-    { id: "cctv", label: "CCTV & Perception", icon: "📹", badge: "4 CAMS" },
-    { id: "signals", label: "Lane & Signal Control", icon: "🚦", badge: null },
-    { id: "analytics", label: "Traffic Analytics", icon: "📈", badge: "AI" },
-    { id: "incidents", label: "Incident & Dispatch", icon: "🚨", badge: alertsCount > 0 ? `${alertsCount} NEW` : null, alert: alertsCount > 0 },
-    { id: "database", label: "Database & Health", icon: "🗄️", badge: "MySQL" },
+    { id: "operations", label: "Live Operations", Icon: IconActivity, badge: null },
+    { id: "cctv", label: "CCTV & Perception", Icon: IconCamera, badge: "4 CAMS" },
+    ...(mapEnabled ? [{ id: "map", label: "Map & Locations", Icon: IconMapPin, badge: null }] : []),
+    { id: "signals", label: "Signal Control", Icon: IconTrafficSignal, badge: null },
+    { id: "analytics", label: "Traffic Analytics", Icon: IconChart, badge: "AI" },
+    {
+      id: "incidents",
+      label: session?.isDemo ? "Incident Simulation" : "Incident Alerts",
+      Icon: IconAlert,
+      badge: alertsCount > 0 ? `${alertsCount} ACTIVE` : null,
+      alert: alertsCount > 0,
+    },
+    { id: "database", label: "System & Database", Icon: IconDatabase, badge: session?.isDemo ? "SIM" : "MySQL" },
   ];
 
   return (
     <aside style={styles.sidebar}>
       {/* BRAND & HEADER */}
       <div style={styles.brandBox}>
-        <div style={styles.logoRow}>
-          <div style={styles.logoBadge}>🚦</div>
-          <div>
-            <h1 style={styles.brandTitle}>URBANFLOW</h1>
-            <p style={styles.brandSubtitle}>INTELLIGENT TRAFFIC SYSTEM</p>
+        <div style={styles.topUtilityRow}>
+          <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+          <div style={styles.systemStatusRow}>
+            <span
+              style={{
+                ...styles.pulseDot,
+                background: connection === "live" ? "var(--green-text)" : "var(--yellow-text)",
+                boxShadow: connection === "live" ? "0 0 6px var(--green-text)" : "none",
+              }}
+            />
+            <span style={styles.systemStatusText}>
+              {session?.isDemo ? "SIMULATION" : connection === "live" ? "API ONLINE" : connection === "offline" ? "API OFFLINE" : "CONNECTING"}
+            </span>
           </div>
         </div>
-        <div style={styles.systemStatusRow}>
-          <span style={styles.pulseDot} />
-          <span style={styles.systemStatusText}>TOC CENTRAL ONLINE</span>
+        <div style={styles.logoRow}>
+          <div style={styles.logoBadge}>
+            <IconTrafficSignal size={20} />
+          </div>
+          <div>
+            <h1 style={styles.brandTitle}>URBANFLOW</h1>
+            <p style={styles.brandSubtitle}>TRAFFIC OPERATIONS CENTER</p>
+          </div>
         </div>
       </div>
 
       {/* NAVIGATION MENU */}
-      <nav style={styles.navMenu}>
-        <p style={styles.navSectionLabel}>NAVIGATION & CONTROLS</p>
+      <nav style={styles.navMenu} aria-label="Main navigation">
+        <p style={styles.navSectionLabel}>CONTROL MODULES</p>
         {navItems.map((item) => {
           const isActive = activePage === item.id;
+          const NavIcon = item.Icon;
           return (
             <button
               key={item.id}
@@ -50,14 +94,34 @@ export default function Sidebar({ activePage, setActivePage, session, onSignOut,
                 ...(isActive ? styles.navBtnActive : {}),
               }}
             >
-              <span style={styles.navIcon}>{item.icon}</span>
+              {isActive && <span style={styles.activeRail} />}
+              <span
+                style={{
+                  ...styles.navIcon,
+                  color: item.alert
+                    ? "var(--red-text)"
+                    : isActive
+                      ? "var(--text-accent)"
+                      : "var(--text-muted)",
+                }}
+              >
+                <NavIcon size={17} />
+              </span>
               <span style={styles.navLabel}>{item.label}</span>
               {item.badge && (
                 <span
                   style={{
                     ...styles.navBadge,
-                    background: item.alert ? "#ff4d5a" : isActive ? "#3a68a5" : "#1e314b",
-                    color: item.alert ? "#ffffff" : "#a6c7f5",
+                    background: item.alert
+                      ? "#ff4d5a"
+                      : isActive
+                        ? "var(--bg-nav-badge-active)"
+                        : "var(--bg-nav-badge)",
+                    color: item.alert
+                      ? "#ffffff"
+                      : isActive
+                        ? "var(--text-nav-badge-active)"
+                        : "var(--text-nav-badge)",
                   }}
                 >
                   {item.badge}
@@ -71,8 +135,15 @@ export default function Sidebar({ activePage, setActivePage, session, onSignOut,
       {/* FOOTER & OPERATOR PROFILE */}
       <div style={styles.footerBox}>
         <div style={styles.clockBox}>
-          <span style={styles.clockLabel}>OPERATIONS TIME (LOCAL)</span>
-          <span style={styles.clockVal}>{currentTime}</span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={styles.clockLabel}>LOCAL TIME (24H)</span>
+            <span style={styles.shortcutHint} title="Shortcuts: 1–7 switch modules, T toggle theme">
+              KEYS 1–7 · T
+            </span>
+          </div>
+          <span className="tabular-nums" style={styles.clockVal}>
+            {currentTime}
+          </span>
         </div>
 
         <div style={styles.userProfile}>
@@ -80,15 +151,18 @@ export default function Sidebar({ activePage, setActivePage, session, onSignOut,
             {session?.user?.username?.charAt(0).toUpperCase() || "A"}
           </div>
           <div style={styles.userInfo}>
-            <span style={styles.userName}>{session?.user?.username || "Admin"}</span>
-            <span style={styles.userRole}>{session?.user?.role || "ADMINISTRATOR"}</span>
+            <span style={styles.userName}>{session?.user?.username || "Operator"}</span>
+            <span style={styles.userRole}>
+              {session?.isDemo ? "SIMULATION ADMIN" : session?.user?.role || "ADMINISTRATOR"}
+            </span>
           </div>
           <button
             onClick={onSignOut}
             title="Sign out of control system"
+            aria-label="Sign out of control system"
             style={styles.signOutBtn}
           >
-            ⏻
+            <IconPower size={15} />
           </button>
         </div>
       </div>
@@ -103,17 +177,25 @@ const styles = {
     height: "100vh",
     position: "sticky",
     top: 0,
-    background: "#080e1b",
-    borderRight: "1px solid #19263a",
+    background: "var(--bg-sidebar)",
+    borderRight: "1px solid var(--border-sidebar)",
     display: "flex",
     flexDirection: "column",
     justifyContent: "space-between",
     boxSizing: "border-box",
     zIndex: 100,
+    transition: "background-color 0.2s ease, border-color 0.2s ease",
   },
   brandBox: {
-    padding: "24px 20px 20px",
-    borderBottom: "1px solid #162438",
+    padding: "18px 20px 18px",
+    borderBottom: "1px solid var(--border-divider)",
+  },
+  topUtilityRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 14,
   },
   logoRow: {
     display: "flex",
@@ -121,134 +203,151 @@ const styles = {
     gap: 12,
   },
   logoBadge: {
-    width: 40,
-    height: 40,
+    width: 38,
+    height: 38,
     borderRadius: 10,
-    background: "linear-gradient(135deg, #1c3252, #102137)",
-    border: "1px solid #2d4c78",
+    background: "var(--bg-logo-badge)",
+    border: "1px solid var(--border-logo-badge)",
+    color: "var(--text-accent)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontSize: 20,
-    boxShadow: "0 0 16px rgba(85, 217, 154, 0.15)",
   },
   brandTitle: {
     margin: 0,
-    fontSize: 16,
-    fontWeight: 900,
-    letterSpacing: 2,
-    color: "#ffffff",
+    fontSize: 15,
+    fontWeight: 800,
+    letterSpacing: 1.8,
+    color: "var(--text-strong)",
     fontFamily: "Inter, system-ui, sans-serif",
   },
   brandSubtitle: {
-    margin: "3px 0 0",
-    fontSize: 9,
-    fontWeight: 750,
-    letterSpacing: 1.2,
-    color: "#6b8ab0",
+    margin: "2px 0 0",
+    fontSize: 8.5,
+    fontWeight: 700,
+    letterSpacing: 1.1,
+    color: "var(--text-brand-sub)",
   },
   systemStatusRow: {
     display: "flex",
     alignItems: "center",
-    gap: 7,
-    marginTop: 14,
-    padding: "5px 10px",
-    borderRadius: 20,
-    background: "rgba(85, 217, 154, 0.08)",
-    border: "1px solid rgba(85, 217, 154, 0.25)",
+    gap: 6,
+    padding: "4px 10px",
+    borderRadius: 999,
+    background: "var(--bg-system-status)",
+    border: "1px solid var(--border-system-status)",
     width: "fit-content",
   },
   pulseDot: {
-    width: 7,
-    height: 7,
+    width: 6,
+    height: 6,
     borderRadius: "50%",
-    background: "#55d99a",
-    boxShadow: "0 0 8px #55d99a",
+    background: "var(--green-text)",
+    boxShadow: "0 0 6px var(--green-text)",
+    animation: "pulseGlow 2.4s ease-in-out infinite",
   },
   systemStatusText: {
     fontSize: 9,
-    fontWeight: 800,
-    color: "#55d99a",
-    letterSpacing: 0.8,
+    fontWeight: 700,
+    color: "var(--green-text)",
+    letterSpacing: 0.7,
   },
   navMenu: {
-    padding: "16px 12px",
+    padding: "14px 12px",
     display: "flex",
     flexDirection: "column",
-    gap: 4,
+    gap: 3,
     flex: 1,
     overflowY: "auto",
   },
   navSectionLabel: {
-    margin: "8px 8px 6px",
+    margin: "6px 10px 6px",
     fontSize: 9,
-    fontWeight: 800,
+    fontWeight: 700,
     letterSpacing: 1.2,
-    color: "#4e6788",
+    color: "var(--text-section-label)",
   },
   navBtn: {
+    position: "relative",
     width: "100%",
     display: "flex",
     alignItems: "center",
-    gap: 12,
-    padding: "11px 14px",
+    gap: 11,
+    padding: "10px 12px",
     border: "1px solid transparent",
-    borderRadius: 9,
+    borderRadius: 8,
     background: "transparent",
-    color: "#9ab2d0",
+    color: "var(--text-secondary)",
     fontSize: 13,
-    fontWeight: 650,
+    fontWeight: 600,
     textAlign: "left",
     cursor: "pointer",
-    transition: "all .15s ease",
   },
   navBtnActive: {
-    background: "#162842",
-    color: "#ffffff",
-    borderColor: "#294670",
-    boxShadow: "0 2px 10px rgba(0, 0, 0, 0.25)",
+    background: "var(--bg-nav-active)",
+    color: "var(--text-nav-active)",
+    borderColor: "var(--border-nav-active)",
+    boxShadow: "var(--shadow-nav-active)",
+    fontWeight: 650,
+  },
+  activeRail: {
+    position: "absolute",
+    left: 0,
+    top: 7,
+    bottom: 7,
+    width: 3,
+    borderRadius: "0 3px 3px 0",
+    background: "var(--text-accent)",
   },
   navIcon: {
-    fontSize: 16,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
   },
   navLabel: {
     flex: 1,
   },
   navBadge: {
     padding: "2px 7px",
-    borderRadius: 12,
+    borderRadius: 6,
     fontSize: 9,
-    fontWeight: 800,
-    letterSpacing: 0.6,
+    fontWeight: 750,
+    letterSpacing: 0.5,
   },
   footerBox: {
     padding: 16,
-    borderTop: "1px solid #162438",
-    background: "#060b14",
+    borderTop: "1px solid var(--border-divider)",
+    background: "var(--bg-sidebar-footer)",
     display: "flex",
     flexDirection: "column",
     gap: 12,
   },
   clockBox: {
     padding: "8px 12px",
-    background: "#0c1524",
+    background: "var(--bg-clock)",
     borderRadius: 8,
-    border: "1px solid #1a283e",
+    border: "1px solid var(--border-clock)",
     display: "flex",
     flexDirection: "column",
     gap: 3,
   },
   clockLabel: {
     fontSize: 8,
-    fontWeight: 800,
-    color: "#5b7596",
+    fontWeight: 700,
+    color: "var(--text-clock-lbl)",
     letterSpacing: 0.8,
+  },
+  shortcutHint: {
+    fontSize: 8,
+    fontWeight: 700,
+    color: "var(--text-muted)",
+    letterSpacing: 0.4,
   },
   clockVal: {
     fontSize: 13,
     fontWeight: 700,
-    color: "#71b8fa",
-    fontFamily: "monospace",
+    color: "var(--text-accent)",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
   },
   userProfile: {
     display: "flex",
@@ -259,13 +358,13 @@ const styles = {
     width: 32,
     height: 32,
     borderRadius: "50%",
-    background: "linear-gradient(135deg, #2b4870, #172a44)",
-    border: "1px solid #41689e",
+    background: "var(--bg-user-avatar)",
+    border: "1px solid var(--border-user-avatar)",
     color: "#ffffff",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontWeight: 800,
+    fontWeight: 750,
     fontSize: 13,
   },
   userInfo: {
@@ -275,8 +374,8 @@ const styles = {
   userName: {
     display: "block",
     fontSize: 12,
-    fontWeight: 750,
-    color: "#e2ecf8",
+    fontWeight: 700,
+    color: "var(--text-primary)",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
@@ -284,22 +383,20 @@ const styles = {
   userRole: {
     display: "block",
     fontSize: 9,
-    fontWeight: 800,
-    color: "#55d99a",
-    letterSpacing: 0.6,
+    fontWeight: 700,
+    color: "var(--green-text)",
+    letterSpacing: 0.5,
   },
   signOutBtn: {
     width: 30,
     height: 30,
     borderRadius: 7,
-    border: "1px solid #2e3e57",
-    background: "#121d2d",
-    color: "#ff727a",
+    border: "1px solid var(--border-signout)",
+    background: "var(--bg-signout)",
+    color: "var(--red-text)",
     cursor: "pointer",
-    fontSize: 14,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    transition: "all .15s ease",
   },
 };

@@ -26,6 +26,13 @@ from flask_jwt_extended import (
 )
 from flask_socketio import SocketIO, emit
 from werkzeug.security import check_password_hash, generate_password_hash
+from dispatch_integration import (
+    APPROACH_DIRECTIONS,
+    mqtt_status,
+    start_mqtt_dispatch_listener,
+    validate_dispatch_event,
+)
+from signal_controller import create_controller_adapter
 
 load_dotenv()
 
@@ -54,6 +61,17 @@ MANUAL_OVERRIDE_SECONDS = max(1, int(os.getenv("MANUAL_OVERRIDE_SECONDS", "300")
 FIXED_GREEN_SECONDS = max(1, int(os.getenv("FIXED_GREEN_SECONDS", "30")))
 TRAFFIC_STALE_SECONDS = max(1, int(os.getenv("TRAFFIC_STALE_SECONDS", "5")))
 API_KEY = os.getenv("TRAFFIC_API_KEY", "")
+EMERGENCY_SIMULATION_ENABLED = os.getenv("ENABLE_EMERGENCY_SIMULATION", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+DISPATCH_WEBHOOK_SECRET = os.getenv("DISPATCH_WEBHOOK_SECRET", "")
+signal_controller_adapter = create_controller_adapter(
+    os.getenv("SIGNAL_CONTROLLER_PROVIDER", "simulator"),
+    os.getenv("NTCIP_HOST", ""),
+)
+dispatch_mqtt_client = None
 state_lock = threading.RLock()
 traffic_state: dict[str, dict[str, Any]] = {}
 intersection_runtime: dict[str, dict[str, Any]] = {}
@@ -74,6 +92,9 @@ camera_frame_condition = threading.Condition()
 current_camera_source = os.getenv("CAMERA_SOURCE", "0")
 vision_process_pid: int | None = None
 registered_cameras: list[dict[str, Any]] = []
+analytics_overview_cache: tuple[float, dict[str, Any]] | None = None
+analytics_overview_cache_lock = threading.Lock()
+ANALYTICS_OVERVIEW_CACHE_SECONDS = 60
 
 camera_aliases = {
     "cam-north": "northbound",
@@ -1190,6 +1211,8 @@ def manual_override():
     if get_jwt().get("role") not in {"ADMIN", "WARDEN"}:
         return jsonify({"error": "Insufficient role."}), 403
     payload = request.get_json(silent=True) or {}
+    if payload.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required for a signal override."}), 428
     intersection_id = str(payload.get("intersection_id", "")).strip()
     lane_id = str(payload.get("lane_id", "")).strip()
     signal_state = str(payload.get("signal_state", "")).upper()
@@ -1243,6 +1266,8 @@ def release_override():
     if get_jwt().get("role") not in {"ADMIN", "WARDEN"}:
         return jsonify({"error": "Insufficient role."}), 403
     payload = request.get_json(silent=True) or {}
+    if payload.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required to release overrides."}), 428
     intersection_id = str(payload.get("intersection_id", "")).strip()
     if not intersection_id:
         return jsonify({"error": "intersection_id is required."}), 400
@@ -1274,6 +1299,8 @@ def resolve_emergency():
     if get_jwt().get("role") not in {"ADMIN", "WARDEN"}:
         return jsonify({"error": "Insufficient role."}), 403
     payload = request.get_json(silent=True) or {}
+    if payload.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required to clear emergency priority."}), 428
     intersection_id = str(payload.get("intersection_id", "")).strip()
     lane_id = str(payload.get("lane_id", "")).strip()
     if not intersection_id or not lane_id:
@@ -1460,7 +1487,7 @@ def camera_stream():
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n\r\n" + frame_to_send + b"\r\n"
             )
-            time.sleep(0.04)
+            time.sleep(0.1)
 
     return Response(generate(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -1603,6 +1630,133 @@ def get_cameras():
     return jsonify({"cameras": registered_cameras}), 200
 
 
+@app.get("/api/map/locations")
+@jwt_required()
+def map_locations():
+    connection = None
+    try:
+        connection = db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT intersection_id, name, latitude, longitude
+                FROM intersection
+                ORDER BY name, intersection_id
+                """
+            )
+            intersections = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT camera.camera_id, camera.lane_id, lane.intersection_id,
+                       camera.source_uri, camera.is_active,
+                       camera.latitude, camera.longitude
+                FROM camera
+                INNER JOIN lane ON lane.lane_id = camera.lane_id
+                ORDER BY lane.intersection_id, camera.lane_id
+                """
+            )
+            cameras = cursor.fetchall()
+        for item in [*intersections, *cameras]:
+            for coordinate in ("latitude", "longitude"):
+                if item[coordinate] is not None:
+                    item[coordinate] = float(item[coordinate])
+    except pymysql.MySQLError:
+        logger.exception("Unable to load map locations")
+        return jsonify({"error": "Map locations could not be loaded."}), 503
+    finally:
+        if connection is not None:
+            connection.close()
+    return jsonify({"intersections": intersections, "cameras": cameras}), 200
+
+
+@app.put("/api/map/locations")
+@jwt_required()
+def update_map_location():
+    if get_jwt().get("role") not in {"ADMIN", "WARDEN"}:
+        return jsonify({"error": "Insufficient role."}), 403
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    target_type = payload.get("target_type")
+    latitude = payload.get("latitude")
+    longitude = payload.get("longitude")
+    if (
+        not isinstance(target_type, str)
+        or target_type not in {"intersection", "camera"}
+        or isinstance(latitude, bool)
+        or isinstance(longitude, bool)
+        or not isinstance(latitude, (int, float))
+        or not isinstance(longitude, (int, float))
+    ):
+        return jsonify({"error": "A valid map target and latitude/longitude are required."}), 400
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (OverflowError, ValueError):
+        return jsonify({"error": "A valid map target and latitude/longitude are required."}), 400
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        return jsonify({"error": "A valid map target and latitude/longitude are required."}), 400
+
+    connection = None
+    try:
+        connection = db_connection()
+        with connection.cursor() as cursor:
+            if target_type == "intersection":
+                intersection_id = str(payload.get("intersection_id", "")).strip()
+                if not intersection_id:
+                    return jsonify({"error": "intersection_id is required."}), 400
+                cursor.execute(
+                    """
+                    UPDATE intersection
+                    SET latitude = %s, longitude = %s
+                    WHERE intersection_id = %s
+                    """,
+                    (latitude, longitude, intersection_id),
+                )
+                if cursor.rowcount == 0:
+                    cursor.execute(
+                        "SELECT 1 FROM intersection WHERE intersection_id = %s",
+                        (intersection_id,),
+                    )
+                    if cursor.fetchone() is None:
+                        return jsonify({"error": "Intersection not found."}), 404
+            else:
+                lane_id = str(payload.get("lane_id", "")).strip()
+                if not lane_id:
+                    return jsonify({"error": "lane_id is required for a camera location."}), 400
+                cursor.execute(
+                    """
+                    UPDATE camera
+                    SET latitude = %s, longitude = %s
+                    WHERE lane_id = %s
+                    """,
+                    (latitude, longitude, lane_id),
+                )
+                if cursor.rowcount == 0:
+                    cursor.execute(
+                        "SELECT 1 FROM camera WHERE lane_id = %s",
+                        (lane_id,),
+                    )
+                    if cursor.fetchone() is None:
+                        return jsonify({"error": "Camera not found for this lane."}), 404
+        connection.commit()
+    except pymysql.MySQLError:
+        if connection is not None:
+            connection.rollback()
+        logger.exception("Unable to save map location")
+        return jsonify({"error": "Map location could not be saved."}), 503
+    finally:
+        if connection is not None:
+            connection.close()
+    return jsonify({"status": "saved"}), 200
+
+
 @app.get("/api/vision-engine/status")
 @jwt_required()
 def vision_engine_status():
@@ -1611,17 +1765,61 @@ def vision_engine_status():
     pid = proc.pid if proc else None
     with camera_frame_condition:
         now = time.time()
+        streaming_lanes = [
+            lane_id
+            for lane_id in ("northbound", "southbound", "eastbound", "westbound")
+            if any(
+                now - latest_camera_timestamps.get(camera_key, 0) < 5.0
+                for camera_key in (lane_id, camera_aliases[lane_id])
+            )
+        ]
         has_recent_feed = any(
             now - timestamp < 5.0 for timestamp in latest_camera_timestamps.values()
         )
+    try:
+        configured_sources = json.loads(current_camera_source)
+    except (TypeError, json.JSONDecodeError):
+        configured_sources = current_camera_source
+    if isinstance(configured_sources, dict):
+        source_items = configured_sources.items()
+    else:
+        source_items = (
+            (lane_id, configured_sources)
+            for lane_id in ("northbound", "southbound", "eastbound", "westbound")
+        )
+    source_types = {
+        lane_id: (
+            "camera"
+            if str(source).strip().isdigit()
+            else "live"
+            if re.match(r"^https?://|^rtsps?://", str(source), re.IGNORECASE)
+            else "replay"
+        )
+        for lane_id, source in source_items
+    }
     return jsonify({
         "running": is_running,
         "pid": pid,
         "source": current_camera_source,
         "streaming": has_recent_feed,
+        "streaming_lanes": streaming_lanes,
+        "source_types": source_types,
         "model": os.getenv("YOLO_MODEL", "yolov8n.pt"),
         "timestamp": time.time(),
     })
+
+
+@app.get("/api/controller/status")
+@jwt_required()
+def controller_status():
+    with state_lock:
+        lanes = [dict(lane) for lane in traffic_state.values()]
+    return jsonify({
+        **signal_controller_adapter.describe(),
+        "telemetry": lanes,
+        "dispatch_mqtt": mqtt_status(),
+        "operator_confirmation_required": True,
+    }), 200
 
 
 @app.post("/api/vision-engine/start")
@@ -1742,65 +1940,220 @@ def vision_engine_stop():
     return jsonify({"status": "stopped", "was_running": stopped}), 200
 
 
+def _record_dispatch_event(
+    intersection_id: str,
+    event: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    connection = None
+    try:
+        connection = db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM intersection WHERE intersection_id = %s",
+                (intersection_id,),
+            )
+            if cursor.fetchone() is None:
+                raise LookupError("Intersection not found.")
+            cursor.execute(
+                """
+                INSERT INTO dispatch_event_log
+                  (intersection_id, incident_id, unit_type, approach_direction,
+                   eta_seconds, priority_level, clear_event, source)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    intersection_id,
+                    event["incident_id"],
+                    event["unit_type"],
+                    event["approach_direction"],
+                    event["eta_seconds"],
+                    event["priority_level"],
+                    event["clear_event"],
+                    source,
+                ),
+            )
+            dispatch_event_id = cursor.lastrowid
+        connection.commit()
+    except pymysql.MySQLError:
+        if connection is not None:
+            connection.rollback()
+        logger.exception("Unable to persist incoming dispatch event")
+        raise
+    finally:
+        if connection is not None:
+            connection.close()
+
+    event_type = "DISPATCH_CLEAR" if event["clear_event"] else "DISPATCH_REQUEST"
+    severity = "LOW" if event["clear_event"] else "HIGH"
+    action = "clear event" if event["clear_event"] else "priority request"
+    message = (
+        f"Dispatch {action} {event['incident_id']} for {event['unit_type']} on "
+        f"{event['approach_direction']} (ETA {event['eta_seconds']}s, priority "
+        f"{event['priority_level']}) received via {source}. No signal command was sent."
+    )
+    _record_system_alert(event_type, severity, message, intersection_id)
+    result = {
+        "dispatch_event_id": dispatch_event_id,
+        "intersection_id": intersection_id,
+        **event,
+        "source": source,
+        "received_at": time.time(),
+        "operator_confirmation_required": not event["clear_event"],
+        "automatic_preemption": False,
+    }
+    socketio.emit("dispatch_event", result)
+    return result
+
+
+def _handle_mqtt_dispatch(intersection_id: str, event: dict[str, Any]) -> None:
+    try:
+        _record_dispatch_event(intersection_id, event, "MQTT")
+    except LookupError:
+        logger.warning("Ignoring MQTT dispatch event for an unknown intersection.")
+    except pymysql.MySQLError:
+        logger.exception("MQTT dispatch event could not be stored")
+
+
+def _receive_dispatch_event(intersection_id: str, payload: Any):
+    intersection_id = intersection_id.strip() if isinstance(intersection_id, str) else ""
+    if not intersection_id or len(intersection_id) > 80:
+        return jsonify({"error": "A valid intersection_id is required."}), 400
+    if not DISPATCH_WEBHOOK_SECRET:
+        return jsonify({"error": "Dispatch webhook is not configured."}), 503
+    supplied_secret = request.headers.get("X-Dispatch-Secret", "")
+    if not hmac.compare_digest(supplied_secret, DISPATCH_WEBHOOK_SECRET):
+        return jsonify({"error": "Unauthorized dispatch source."}), 401
+    try:
+        event = validate_dispatch_event(payload)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        recorded = _record_dispatch_event(intersection_id, event, "REST")
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except pymysql.MySQLError:
+        return jsonify({"error": "Dispatch event could not be stored."}), 503
+    return jsonify(recorded), 202
+
+
+@app.post("/api/dispatch/webhook/<intersection_id>")
+def dispatch_webhook(intersection_id: str):
+    return _receive_dispatch_event(intersection_id, request.get_json(silent=True))
+
+
+@app.post("/api/dispatch/events")
+def dispatch_event_webhook():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    intersection_id = payload.get("intersection_id", "demo-junction")
+    return _receive_dispatch_event(intersection_id, payload)
+
+
+@app.get("/api/dispatch/events")
+@jwt_required()
+def dispatch_events():
+    connection = None
+    try:
+        connection = db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT dispatch_event_id, intersection_id, incident_id, unit_type,
+                       approach_direction, eta_seconds, priority_level, clear_event,
+                       source, received_at
+                FROM dispatch_event_log
+                ORDER BY received_at DESC, dispatch_event_id DESC
+                LIMIT 50
+                """
+            )
+            events = cursor.fetchall()
+        for event in events:
+            event["received_at"] = event["received_at"].isoformat()
+            event["operator_confirmation_required"] = not bool(event["clear_event"])
+            event["automatic_preemption"] = False
+    except pymysql.MySQLError:
+        logger.exception("Unable to load dispatch event history")
+        return jsonify({"error": "Dispatch event history is unavailable."}), 503
+    finally:
+        if connection is not None:
+            connection.close()
+    return jsonify({"events": events}), 200
+
+
 @app.get("/api/analytics/overview")
 @jwt_required()
 def analytics_overview():
+    global analytics_overview_cache
     try:
-        conn = db_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) AS total_detections FROM vehicle_detection_log")
-                row = cur.fetchone()
-                total_detections = row["total_detections"] if row else 0
+        with analytics_overview_cache_lock:
+            now = time.monotonic()
+            if (
+                analytics_overview_cache is not None
+                and now - analytics_overview_cache[0] < ANALYTICS_OVERVIEW_CACHE_SECONDS
+            ):
+                return jsonify(analytics_overview_cache[1]), 200
 
-                cur.execute(
-                    "SELECT vehicle_class, COUNT(*) AS count FROM vehicle_detection_log GROUP BY vehicle_class ORDER BY count DESC LIMIT 10"
-                )
-                vehicle_classes = cur.fetchall() or []
+            conn = db_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) AS total_detections FROM vehicle_detection_log")
+                    row = cur.fetchone()
+                    total_detections = row["total_detections"] if row else 0
 
-                cur.execute("SELECT COUNT(*) AS total_density_records FROM traffic_density")
-                row = cur.fetchone()
-                total_density_records = row["total_density_records"] if row else 0
+                    cur.execute(
+                        "SELECT vehicle_class, COUNT(*) AS count FROM vehicle_detection_log GROUP BY vehicle_class ORDER BY count DESC LIMIT 10"
+                    )
+                    vehicle_classes = cur.fetchall() or []
 
-                cur.execute("SELECT COUNT(*) AS total_signal_changes FROM signal_control_log")
-                row = cur.fetchone()
-                total_signal_changes = row["total_signal_changes"] if row else 0
+                    cur.execute("SELECT COUNT(*) AS total_density_records FROM traffic_density")
+                    row = cur.fetchone()
+                    total_density_records = row["total_density_records"] if row else 0
 
-                cur.execute("SELECT COUNT(*) AS total_emergency FROM emergency_vehicle_log")
-                row = cur.fetchone()
-                total_emergency = row["total_emergency"] if row else 0
+                    cur.execute("SELECT COUNT(*) AS total_signal_changes FROM signal_control_log")
+                    row = cur.fetchone()
+                    total_signal_changes = row["total_signal_changes"] if row else 0
 
-                cur.execute(
-                    "SELECT signal_log_id, lane_id, signal_state, green_time_seconds, control_mode, changed_by, changed_at FROM signal_control_log ORDER BY signal_log_id DESC LIMIT 15"
-                )
-                recent_signal_logs = cur.fetchall() or []
-                for r in recent_signal_logs:
-                    if r.get("changed_at"):
-                        r["changed_at"] = r["changed_at"].isoformat()
+                    cur.execute("SELECT COUNT(*) AS total_emergency FROM emergency_vehicle_log")
+                    row = cur.fetchone()
+                    total_emergency = row["total_emergency"] if row else 0
 
-                cur.execute(
-                    """
-                    SELECT lane_id, AVG(density_score) AS avg_density, MAX(vehicle_count) AS peak_vehicles, COUNT(*) AS samples
-                    FROM traffic_density
-                    GROUP BY lane_id
-                    """
-                )
-                lane_stats = cur.fetchall() or []
-                for ls in lane_stats:
-                    if ls.get("avg_density") is not None:
-                        ls["avg_density"] = float(round(ls["avg_density"], 2))
-        finally:
-            conn.close()
+                    cur.execute(
+                        "SELECT signal_log_id, lane_id, signal_state, green_time_seconds, control_mode, changed_by, changed_at FROM signal_control_log ORDER BY signal_log_id DESC LIMIT 15"
+                    )
+                    recent_signal_logs = cur.fetchall() or []
+                    for r in recent_signal_logs:
+                        if r.get("changed_at"):
+                            r["changed_at"] = r["changed_at"].isoformat()
 
-        return jsonify({
-            "total_detections": total_detections,
-            "total_density_records": total_density_records,
-            "total_signal_changes": total_signal_changes,
-            "total_emergency_events": total_emergency,
-            "vehicle_classes": vehicle_classes,
-            "lane_stats": lane_stats,
-            "recent_signal_logs": recent_signal_logs,
-        }), 200
+                    cur.execute(
+                        """
+                        SELECT lane_id, AVG(density_score) AS avg_density, MAX(vehicle_count) AS peak_vehicles, COUNT(*) AS samples
+                        FROM traffic_density
+                        GROUP BY lane_id
+                        """
+                    )
+                    lane_stats = cur.fetchall() or []
+                    for ls in lane_stats:
+                        if ls.get("avg_density") is not None:
+                            ls["avg_density"] = float(round(ls["avg_density"], 2))
+            finally:
+                conn.close()
+
+            analytics_overview_cache = (
+                time.monotonic(),
+                {
+                    "total_detections": total_detections,
+                    "total_density_records": total_density_records,
+                    "total_signal_changes": total_signal_changes,
+                    "total_emergency_events": total_emergency,
+                    "vehicle_classes": vehicle_classes,
+                    "lane_stats": lane_stats,
+                    "recent_signal_logs": recent_signal_logs,
+                },
+            )
+            return jsonify(analytics_overview_cache[1]), 200
     except Exception as e:
         logger.exception("Error in analytics overview")
         return jsonify({"error": str(e)}), 500
@@ -1984,48 +2337,75 @@ def lanes_update():
 @app.post("/api/emergency/simulate")
 @jwt_required()
 def emergency_simulate():
+    if not EMERGENCY_SIMULATION_ENABLED:
+        return jsonify({"error": "Emergency simulation is disabled on this system."}), 404
+    if get_jwt().get("role") not in {"ADMIN", "WARDEN"}:
+        return jsonify({"error": "Insufficient role."}), 403
     payload = request.get_json(silent=True) or {}
+    if payload.get("operator_confirmed") is not True:
+        return jsonify({"error": "Operator confirmation is required for emergency simulation."}), 428
     lane_id = payload.get("lane_id", "northbound")
     vehicle_class = payload.get("vehicle_class", "ambulance")
     intersection_id = payload.get("intersection_id", "demo-junction")
+    if (
+        not isinstance(lane_id, str)
+        or lane_id not in APPROACH_DIRECTIONS
+        or not isinstance(vehicle_class, str)
+        or not vehicle_class.strip()
+        or len(vehicle_class) > 80
+        or not isinstance(intersection_id, str)
+        or not intersection_id.strip()
+        or len(intersection_id) > 80
+    ):
+        return jsonify({"error": "Invalid intersection, lane, or emergency vehicle type."}), 400
     claims = get_jwt()
     changed_by = claims.get("username", "admin")
+
+    conn = None
+    try:
+        conn = db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM lane WHERE lane_id = %s AND intersection_id = %s",
+                (lane_id, intersection_id),
+            )
+            if cur.fetchone() is None:
+                return jsonify({"error": "Lane not found for this intersection."}), 404
+            cur.execute(
+                """
+                INSERT INTO emergency_vehicle_log (lane_id, vehicle_class, confidence, detected_at)
+                VALUES (%s, %s, %s, NOW())
+                """,
+                (lane_id, vehicle_class.strip(), 0.98),
+            )
+            cur.execute(
+                """
+                INSERT INTO system_alert_log (intersection_id, alert_type, severity, message, created_at)
+                VALUES (%s, %s, %s, %s, NOW())
+                """,
+                (
+                    intersection_id,
+                    "EMERGENCY_PREEMPTION",
+                    "CRITICAL",
+                    f"Simulated {vehicle_class.strip().upper()} preemption triggered on {lane_id} by {changed_by}.",
+                )
+            )
+        conn.commit()
+    except pymysql.MySQLError:
+        if conn is not None:
+            conn.rollback()
+        logger.exception("Could not persist the confirmed emergency simulation.")
+        return jsonify({"error": "Emergency simulation could not be recorded."}), 503
+    finally:
+        if conn is not None:
+            conn.close()
 
     with state_lock:
         if lane_id in traffic_state:
             traffic_state[lane_id]["emergency_detected"] = True
             traffic_state[lane_id]["emergency_confidence"] = 0.98
-            traffic_state[lane_id]["emergency_class"] = vehicle_class
+            traffic_state[lane_id]["emergency_class"] = vehicle_class.strip().lower()
         _apply_signals_locked(intersection_id, time.time())
-
-    try:
-        conn = db_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO emergency_vehicle_log (lane_id, vehicle_class, confidence, detected_at)
-                    VALUES (%s, %s, %s, NOW())
-                    """,
-                    (lane_id, vehicle_class, 0.98),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO system_alert_log (intersection_id, alert_type, severity, message, created_at)
-                    VALUES (%s, %s, %s, %s, NOW())
-                    """,
-                    (
-                        intersection_id,
-                        "EMERGENCY_PREEMPTION",
-                        "CRITICAL",
-                        f"Simulated {vehicle_class.upper()} preemption triggered on {lane_id} by {changed_by}.",
-                    ),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.warning("Failed to log simulated emergency: %s", e)
 
     socketio.emit("system_alert", {
         "alert_id": f"sim-emergency-{time.time_ns()}",
@@ -2082,6 +2462,7 @@ if __name__ == "__main__":
     if not signal_thread_started:
         socketio.start_background_task(_advance_signals)
         signal_thread_started = True
+    dispatch_mqtt_client = start_mqtt_dispatch_listener(_handle_mqtt_dispatch)
     host = os.getenv("HOST", "127.0.0.1")
     socketio.run(
         app,

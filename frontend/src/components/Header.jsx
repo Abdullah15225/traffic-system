@@ -1,4 +1,5 @@
 import React from "react";
+import { IconAlert } from "./Icons.jsx";
 
 export default function Header({
   pageTitle,
@@ -8,14 +9,44 @@ export default function Header({
   activeAlert,
   onResolveEmergency,
   resolvingEmergency,
+  isDemo = false,
+  databaseStatus = "checking",
 }) {
+  const databaseLabel = isDemo
+    ? "Simulation"
+    : databaseStatus === "ok"
+      ? "MySQL Active"
+      : databaseStatus === "unavailable"
+        ? "Unavailable"
+        : "Checking";
+  const databaseColor = isDemo
+    ? "var(--text-accent)"
+    : databaseStatus === "ok"
+      ? "var(--green-text)"
+      : databaseStatus === "unavailable"
+        ? "var(--red-text)"
+        : "var(--yellow-text)";
+  const sourceTypes = Object.values(visionStatus?.source_types || {});
+  const hasReplay = sourceTypes.includes("replay");
+  const hasDirectCamera = sourceTypes.includes("camera") || sourceTypes.includes("live");
+  const cameraLabel = isDemo
+    ? "Simulated"
+    : visionStatus?.streaming
+      ? hasReplay && hasDirectCamera
+        ? "Mixed camera feeds"
+        : hasReplay
+          ? "Video replay"
+          : "Camera feed"
+      : "No camera feed";
   return (
     <header style={styles.header}>
       {/* EMERGENCY PRIORITY BANNER IF ACTIVE */}
       {activeAlert && (
         <div style={styles.emergencyAlertBanner}>
           <div style={styles.emergencyLeft}>
-            <span style={styles.sirenIcon}>🚨</span>
+            <span style={styles.sirenIcon}>
+              <IconAlert size={20} />
+            </span>
             <div>
               <span style={styles.emergencyTitle}>EMERGENCY VEHICLE PREEMPTION ACTIVE</span>
               <p style={styles.emergencyMsg}>{activeAlert.message}</p>
@@ -47,30 +78,32 @@ export default function Header({
         <div style={styles.statusPillsRow}>
           {/* DATABASE PILL */}
           <div style={styles.statusPill}>
-            <span style={{ ...styles.pillDot, background: "#55d99a" }} />
-            <span style={styles.pillLabel}>DATABASE:</span>
-            <span style={styles.pillValue}>MySQL Active</span>
+            <span style={{ ...styles.pillDot, background: databaseColor }} />
+            <span style={styles.pillLabel}>{isDemo ? "ENVIRONMENT:" : "DATABASE:"}</span>
+            <span style={{ ...styles.pillValue, color: databaseColor }}>
+              {databaseLabel}
+            </span>
           </div>
 
           {/* VISION ENGINE PILL */}
           <div
             style={{
               ...styles.statusPill,
-              borderColor: visionStatus?.running ? "#235043" : "#572b34",
-              background: visionStatus?.running ? "#0d241d" : "#241217",
+              borderColor: visionStatus?.running ? "var(--green-border-alt)" : "var(--red-border-alt)",
+              background: visionStatus?.running ? "var(--green-bg-alt)" : "var(--red-bg-alt)",
             }}
           >
             <span
               style={{
                 ...styles.pillDot,
-                background: visionStatus?.running ? "#55d99a" : "#ff727a",
+                background: visionStatus?.running ? "var(--green-text)" : "var(--red-text)",
               }}
             />
             <span style={styles.pillLabel}>PERCEPTION:</span>
             <span
               style={{
                 ...styles.pillValue,
-                color: visionStatus?.running ? "#55d99a" : "#ff727a",
+                color: visionStatus?.running ? "var(--green-text)" : "var(--red-text)",
               }}
             >
               {visionStatus?.running ? "YOLOv8 Active" : "Offline"}
@@ -79,9 +112,20 @@ export default function Header({
 
           {/* CAMERAS PILL */}
           <div style={styles.statusPill}>
-            <span style={{ ...styles.pillDot, background: "#71b8fa" }} />
+            <span
+              style={{
+                ...styles.pillDot,
+                background: isDemo
+                  ? "var(--text-accent)"
+                  : visionStatus?.streaming
+                    ? "var(--green-text)"
+                    : "var(--red-text)",
+              }}
+            />
             <span style={styles.pillLabel}>CAMERAS:</span>
-            <span style={styles.pillValue}>4 Live Channels</span>
+            <span style={{ ...styles.pillValue, color: isDemo ? "var(--text-accent)" : visionStatus?.streaming ? "var(--green-text)" : "var(--red-text)" }}>
+              {cameraLabel}
+            </span>
           </div>
 
           {/* TELEMETRY LINK */}
@@ -89,17 +133,17 @@ export default function Header({
             <span
               style={{
                 ...styles.pillDot,
-                background: connection === "live" ? "#55d99a" : "#f0bd61",
+                background: connection === "live" ? "var(--green-text)" : "var(--yellow-text)",
               }}
             />
             <span style={styles.pillLabel}>TELEMETRY:</span>
             <span
               style={{
                 ...styles.pillValue,
-                color: connection === "live" ? "#55d99a" : "#f0bd61",
+                color: connection === "live" ? "var(--green-text)" : "var(--yellow-text)",
               }}
             >
-              {connection === "live" ? "Real-time" : "Polling"}
+              {connection === "live" ? (isDemo ? "Simulated Stream" : "Real-time") : "Polling"}
             </span>
           </div>
         </div>
@@ -110,12 +154,13 @@ export default function Header({
 
 const styles = {
   header: {
-    padding: "20px 32px 18px",
-    background: "#0a1120",
-    borderBottom: "1px solid #1a2a40",
+    padding: "14px 24px 12px",
+    background: "var(--bg-header)",
+    borderBottom: "1px solid var(--border-subtle)",
     display: "flex",
     flexDirection: "column",
-    gap: 16,
+    gap: 12,
+    transition: "background-color 0.2s ease, border-color 0.2s ease",
   },
   emergencyAlertBanner: {
     display: "flex",
@@ -134,8 +179,15 @@ const styles = {
     gap: 12,
   },
   sirenIcon: {
-    fontSize: 22,
-    animation: "pulse 1s infinite",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    background: "rgba(255, 77, 90, 0.22)",
+    color: "#ffd6d9",
+    animation: "pulseGlow 1.4s infinite",
   },
   emergencyTitle: {
     fontSize: 12,
@@ -173,26 +225,26 @@ const styles = {
     gap: 6,
     fontSize: 10,
     fontWeight: 800,
-    color: "#5e7798",
+    color: "var(--text-faint)",
     letterSpacing: 1,
   },
   breadDivider: {
-    color: "#354b68",
+    color: "var(--text-divider)",
   },
   breadActive: {
-    color: "#71b8fa",
+    color: "var(--text-accent)",
   },
   title: {
     margin: "4px 0 0",
     fontSize: 22,
     fontWeight: 850,
-    color: "#ffffff",
+    color: "var(--text-strong)",
     letterSpacing: -0.2,
   },
   subtitle: {
     margin: "4px 0 0",
     fontSize: 12,
-    color: "#8399b5",
+    color: "var(--text-subtitle)",
   },
   statusPillsRow: {
     display: "flex",
@@ -206,8 +258,8 @@ const styles = {
     gap: 7,
     padding: "6px 12px",
     borderRadius: 8,
-    background: "#101d30",
-    border: "1px solid #203550",
+    background: "var(--bg-pill)",
+    border: "1px solid var(--border-pill)",
     fontSize: 11,
   },
   pillDot: {
@@ -217,12 +269,12 @@ const styles = {
   },
   pillLabel: {
     fontWeight: 800,
-    color: "#6b83a2",
+    color: "var(--text-label)",
     fontSize: 10,
     letterSpacing: 0.5,
   },
   pillValue: {
     fontWeight: 700,
-    color: "#d0deed",
+    color: "var(--text-body)",
   },
 };

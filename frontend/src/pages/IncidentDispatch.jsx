@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { IconAlert, IconShieldCheck } from "../components/Icons.jsx";
+import DispatchEventReview from "../components/DispatchEventReview.jsx";
 
 export default function IncidentDispatch({
   apiUrl,
@@ -6,23 +8,41 @@ export default function IncidentDispatch({
   activeAlert,
   onResolveEmergency,
   resolvingEmergency,
+  onConfirmDispatchEvent,
+  isDemo = false,
+  demoHandlers,
 }) {
   const [alerts, setAlerts] = useState([]);
   const [emergencies, setEmergencies] = useState([]);
+  const [dispatchEvents, setDispatchEvents] = useState([]);
   const [selectedLane, setSelectedLane] = useState("northbound");
   const [selectedVehicle, setSelectedVehicle] = useState("ambulance");
+  const [etaSeconds, setEtaSeconds] = useState(60);
+  const [priorityLevel, setPriorityLevel] = useState(5);
   const [dispatchStatus, setDispatchStatus] = useState("");
-  const [dispatchLoading, setDispatchLoading] = useState(false);
   const [filterSeverity, setFilterSeverity] = useState("ALL");
 
   const fetchAlertsHistory = async () => {
+    if (isDemo && demoHandlers?.getAlerts) {
+      const data = demoHandlers.getAlerts();
+      setAlerts(data.alerts || []);
+      setEmergencies(data.emergencies || []);
+      return;
+    }
     try {
       const res = await fetch(`${apiUrl}/api/alerts/history`, {
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not load incident history.");
       if (data.alerts) setAlerts(data.alerts);
       if (data.emergencies) setEmergencies(data.emergencies);
+      const eventResponse = await fetch(`${apiUrl}/api/dispatch/events`, {
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+      });
+      const eventData = await eventResponse.json();
+      if (!eventResponse.ok) throw new Error(eventData.error || "Could not load dispatch events.");
+      setDispatchEvents(eventData.events || []);
     } catch (e) {
       console.error("Failed to load alerts:", e);
     }
@@ -30,42 +50,31 @@ export default function IncidentDispatch({
 
   useEffect(() => {
     fetchAlertsHistory();
-    const interval = setInterval(fetchAlertsHistory, 8000);
+    const interval = setInterval(fetchAlertsHistory, isDemo ? 2000 : 8000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isDemo, activeAlert]);
 
-  const handleSimulateDispatch = async () => {
-    try {
-      setDispatchLoading(true);
-      setDispatchStatus("Dispatching emergency vehicle...");
-      const res = await fetch(`${apiUrl}/api/emergency/simulate`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session?.access_token}`,
-        },
-        body: JSON.stringify({
-          lane_id: selectedLane,
-          vehicle_class: selectedVehicle,
-          intersection_id: "demo-junction",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Dispatch failed");
-      setDispatchStatus(`🚨 ${selectedVehicle.toUpperCase()} dispatched to ${selectedLane.toUpperCase()}! Priority preemption triggered.`);
-      fetchAlertsHistory();
-    } catch (err) {
-      setDispatchStatus(`Error: ${err.message}`);
-    } finally {
-      setDispatchLoading(false);
+  const handleSimulateDispatch = () => {
+    if (!demoHandlers?.simulateEmergency) return;
+    if (!window.confirm("Simulate an emergency dispatch in demo mode? This does not send an external dispatch or control physical signals.")) {
+      return;
     }
+    demoHandlers.simulateEmergency({
+      incident_id: `demo-${Date.now()}`,
+      unit_type: selectedVehicle,
+      approach_direction: selectedLane,
+      eta_seconds: Number(etaSeconds),
+      priority_level: Number(priorityLevel),
+      clear_event: false,
+    });
+    setDispatchStatus(`${selectedVehicle.toUpperCase()} arrival simulated on ${selectedLane.toUpperCase()}.`);
   };
 
   const severityColors = {
-    CRITICAL: { text: "#ff4d5a", bg: "#361318", border: "#7a242d" },
-    HIGH: { text: "#f0bd61", bg: "#362a15", border: "#73582a" },
-    MEDIUM: { text: "#71b8fa", bg: "#132742", border: "#2a4c78" },
-    LOW: { text: "#55d99a", bg: "#102f27", border: "#1f6e59" },
+    CRITICAL: { text: "var(--red-text-strong)", bg: "var(--red-bg-crit)", border: "var(--red-border-crit)" },
+    HIGH: { text: "var(--yellow-text)", bg: "var(--yellow-bg-high)", border: "var(--yellow-border-high)" },
+    MEDIUM: { text: "var(--text-accent)", bg: "var(--blue-bg-med)", border: "var(--blue-border-med)" },
+    LOW: { text: "var(--green-text)", bg: "var(--green-bg)", border: "var(--green-border)" },
   };
 
   const filteredAlerts = alerts.filter((a) => {
@@ -75,14 +84,28 @@ export default function IncidentDispatch({
 
   return (
     <div style={styles.container}>
-      {/* EMERGENCY DISPATCH SIMULATION CONSOLE */}
+      {isDemo && (
       <section style={styles.dispatchCard}>
         <div style={styles.dispatchHeader}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ fontSize: 28 }}>🚨</span>
+            <span
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 10,
+                background: "var(--red-bg)",
+                border: "1px solid var(--red-border)",
+                color: "var(--red-text)",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <IconAlert size={20} />
+            </span>
             <div>
-              <span style={styles.eyebrow}>PRIORITY PREEMPTION DISPATCH</span>
-              <h3 style={styles.cardTitle}>Emergency Vehicle Corridor Dispatcher</h3>
+              <span style={styles.eyebrow}>DEMO MODE ONLY</span>
+              <h3 style={styles.cardTitle}>Emergency Arrival Simulation</h3>
             </div>
           </div>
           {activeAlert && (
@@ -101,10 +124,10 @@ export default function IncidentDispatch({
                 onChange={(e) => setSelectedLane(e.target.value)}
                 style={styles.selectInput}
               >
-                <option value="northbound">⬆️ Northbound Corridor (CAM-01)</option>
-                <option value="southbound">⬇️ Southbound Corridor (CAM-02)</option>
-                <option value="eastbound">➡️ Eastbound Corridor (CAM-03)</option>
-                <option value="westbound">⬅️ Westbound Corridor (CAM-04)</option>
+                <option value="northbound">Northbound Corridor (CAM-01)</option>
+                <option value="southbound">Southbound Corridor (CAM-02)</option>
+                <option value="eastbound">Eastbound Corridor (CAM-03)</option>
+                <option value="westbound">Westbound Corridor (CAM-04)</option>
               </select>
             </div>
 
@@ -115,29 +138,53 @@ export default function IncidentDispatch({
                 onChange={(e) => setSelectedVehicle(e.target.value)}
                 style={styles.selectInput}
               >
-                <option value="ambulance">🚑 Emergency Medical Ambulance</option>
-                <option value="fire_truck">🚒 Heavy Fire Engine / Ladder</option>
-                <option value="police_car">🚓 Police Interceptor / Patrol</option>
+                <option value="ambulance">Emergency Medical Ambulance</option>
+                <option value="fire_truck">Heavy Fire Engine / Ladder</option>
+                <option value="police_car">Police Interceptor / Patrol</option>
+              </select>
+            </div>
+            <div style={styles.formCol}>
+              <label style={styles.formLabel}>Estimated arrival (seconds):</label>
+              <input
+                type="number"
+                min="0"
+                max="86400"
+                value={etaSeconds}
+                onChange={(event) => setEtaSeconds(event.target.value)}
+                style={styles.selectInput}
+              />
+            </div>
+            <div style={styles.formCol}>
+              <label style={styles.formLabel}>Priority level (1–5):</label>
+              <select
+                value={priorityLevel}
+                onChange={(event) => setPriorityLevel(event.target.value)}
+                style={styles.selectInput}
+              >
+                {[1, 2, 3, 4, 5].map((priority) => (
+                  <option key={priority} value={priority}>{priority}</option>
+                ))}
               </select>
             </div>
           </div>
 
           <div style={styles.dispatchBtnRow}>
             <button
-              disabled={dispatchLoading}
               onClick={handleSimulateDispatch}
-              style={styles.dispatchBtn}
+              style={{ ...styles.dispatchBtn, display: "inline-flex", alignItems: "center", gap: 8 }}
             >
-              {dispatchLoading ? "Transmitting Signal Preemption..." : "🚨 Dispatch Vehicle & Force Immediate Green"}
+              <IconAlert size={15} />
+              Simulate Emergency Dispatch
             </button>
 
             {activeAlert && (
               <button
                 disabled={resolvingEmergency}
                 onClick={onResolveEmergency}
-                style={styles.clearBtn}
+                style={{ ...styles.clearBtn, display: "inline-flex", alignItems: "center", gap: 8 }}
               >
-                {resolvingEmergency ? "Restoring..." : "✅ Clear Preemption & Restore AI Flow"}
+                <IconShieldCheck size={15} />
+                {resolvingEmergency ? "Restoring..." : "Clear Preemption & Restore AI Flow"}
               </button>
             )}
           </div>
@@ -145,6 +192,20 @@ export default function IncidentDispatch({
           {dispatchStatus && <div style={styles.statusBox}>{dispatchStatus}</div>}
         </div>
       </section>
+      )}
+
+      {!isDemo && (
+        <section style={styles.card}>
+          <div style={styles.cardHeader}>
+            <div>
+              <span style={styles.eyebrow}>REST / MQTT INGESTION</span>
+              <h3 style={styles.cardTitle}>External Dispatch Events</h3>
+            </div>
+            <span style={styles.statusBox}>Incoming events never trigger preemption automatically.</span>
+          </div>
+          <DispatchEventReview events={dispatchEvents} onConfirm={onConfirmDispatchEvent} />
+        </section>
+      )}
 
       {/* SYSTEM INCIDENT LOG TABLE */}
       <section style={styles.card}>
@@ -188,7 +249,7 @@ export default function IncidentDispatch({
                   const sColor = severityColors[a.severity] || severityColors["LOW"];
                   return (
                     <tr key={a.alert_id} style={styles.tr}>
-                      <td style={{ ...styles.td, fontFamily: "monospace", color: "#71b8fa" }}>
+                      <td style={{ ...styles.td, fontFamily: "monospace", color: "var(--text-accent)" }}>
                         #{a.alert_id}
                       </td>
                       <td style={styles.td}>
@@ -207,8 +268,8 @@ export default function IncidentDispatch({
                         </span>
                       </td>
                       <td style={{ ...styles.td, fontWeight: 700 }}>{a.alert_type}</td>
-                      <td style={{ ...styles.td, color: "#d2dfea" }}>{a.message}</td>
-                      <td style={{ ...styles.td, color: "#7e97b8", fontSize: 11 }}>
+                      <td style={{ ...styles.td, color: "var(--text-body-alt)" }}>{a.message}</td>
+                      <td style={{ ...styles.td, color: "var(--text-muted)", fontSize: 11 }}>
                         {a.created_at ? new Date(a.created_at).toLocaleString() : "--"}
                       </td>
                       <td style={styles.td}>
@@ -216,7 +277,7 @@ export default function IncidentDispatch({
                           style={{
                             fontSize: 11,
                             fontWeight: 750,
-                            color: a.resolved_at ? "#55d99a" : "#f0bd61",
+                            color: a.resolved_at ? "var(--green-text)" : "var(--yellow-text)",
                           }}
                         >
                           {a.resolved_at ? "RESOLVED" : "ACTIVE"}
@@ -227,7 +288,7 @@ export default function IncidentDispatch({
                 })
               ) : (
                 <tr>
-                  <td colSpan={6} style={{ ...styles.td, textAlign: "center", color: "#6b83a2" }}>
+                  <td colSpan={6} style={{ ...styles.td, textAlign: "center", color: "var(--text-label)" }}>
                     No alerts match the selected severity filter.
                   </td>
                 </tr>
@@ -248,13 +309,14 @@ const styles = {
     gap: 24,
   },
   dispatchCard: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "22px 24px",
     display: "flex",
     flexDirection: "column",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   dispatchHeader: {
     display: "flex",
@@ -266,21 +328,21 @@ const styles = {
   eyebrow: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#71b8fa",
+    color: "var(--text-accent)",
     letterSpacing: 1.2,
   },
   cardTitle: {
     margin: "3px 0 0",
     fontSize: 17,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   activePreemptBadge: {
     fontSize: 11,
     fontWeight: 800,
-    color: "#ff4d5a",
-    background: "#38171d",
-    border: "1px solid #782a36",
+    color: "var(--red-text-strong)",
+    background: "var(--red-bg)",
+    border: "1px solid var(--red-border)",
     padding: "6px 12px",
     borderRadius: 8,
   },
@@ -302,14 +364,14 @@ const styles = {
   formLabel: {
     fontSize: 11,
     fontWeight: 750,
-    color: "#8fa8c9",
+    color: "var(--text-secondary-alt)",
   },
   selectInput: {
     padding: "10px 14px",
     borderRadius: 8,
-    border: "1px solid #283d5a",
-    background: "#121f33",
-    color: "#ffffff",
+    border: "1px solid var(--border-input)",
+    background: "var(--bg-input)",
+    color: "var(--text-strong)",
     fontSize: 13,
     outline: "none",
   },
@@ -332,9 +394,9 @@ const styles = {
   clearBtn: {
     padding: "12px 20px",
     borderRadius: 8,
-    border: "1px solid #287a67",
-    background: "#12332a",
-    color: "#55d99a",
+    border: "1px solid var(--green-border-btn)",
+    background: "var(--green-bg-btn)",
+    color: "var(--green-text)",
     fontWeight: 800,
     fontSize: 13,
     cursor: "pointer",
@@ -342,20 +404,21 @@ const styles = {
   statusBox: {
     padding: "12px 16px",
     borderRadius: 8,
-    background: "#14243b",
-    border: "1px solid #233b5d",
-    color: "#a6c7f5",
+    background: "var(--bg-status-box)",
+    border: "1px solid var(--border-elevated)",
+    color: "var(--text-nav-badge)",
     fontSize: 12,
     fontWeight: 650,
   },
   card: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "20px 24px",
     display: "flex",
     flexDirection: "column",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   cardHeader: {
     display: "flex",
@@ -371,17 +434,17 @@ const styles = {
   filterBtn: {
     padding: "5px 12px",
     borderRadius: 6,
-    border: "1px solid #22344d",
-    background: "#101d30",
-    color: "#8fa8c9",
+    border: "1px solid var(--border-tab)",
+    background: "var(--bg-tab)",
+    color: "var(--text-secondary-alt)",
     fontSize: 11,
     fontWeight: 700,
     cursor: "pointer",
   },
   filterBtnActive: {
-    background: "#223d66",
-    color: "#ffffff",
-    borderColor: "#4a7ab8",
+    background: "var(--bg-tab-active)",
+    color: "var(--text-tab-active)",
+    borderColor: "var(--border-tab-active)",
   },
   tableWrap: {
     overflowX: "auto",
@@ -392,21 +455,21 @@ const styles = {
     textAlign: "left",
   },
   thRow: {
-    borderBottom: "1px solid #1a2a40",
+    borderBottom: "1px solid var(--border-subtle)",
   },
   th: {
     padding: "10px 12px",
     fontSize: 10,
     fontWeight: 800,
-    color: "#6b83a2",
+    color: "var(--text-label)",
     letterSpacing: 0.8,
   },
   tr: {
-    borderBottom: "1px solid #142033",
+    borderBottom: "1px solid var(--border-row)",
   },
   td: {
     padding: "12px",
     fontSize: 12,
-    color: "#d0deed",
+    color: "var(--text-body)",
   },
 };

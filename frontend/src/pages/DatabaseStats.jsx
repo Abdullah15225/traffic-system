@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
+import { IconDatabase, IconRefresh } from "../components/Icons.jsx";
 
-export default function DatabaseStats({ apiUrl, session }) {
+export default function DatabaseStats({ apiUrl, session, isDemo = false, demoHandlers }) {
   const [dbData, setDbData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [resetUsername, setResetUsername] = useState("");
@@ -9,6 +10,11 @@ export default function DatabaseStats({ apiUrl, session }) {
   const [resetLoading, setResetLoading] = useState(false);
 
   const fetchDbStats = async () => {
+    if (isDemo && demoHandlers?.getDbStats) {
+      setDbData(demoHandlers.getDbStats());
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const res = await fetch(`${apiUrl}/api/database/stats`, {
@@ -26,6 +32,11 @@ export default function DatabaseStats({ apiUrl, session }) {
   const resetPassword = async (event) => {
     event.preventDefault();
     setResetStatus("");
+    if (isDemo) {
+      setResetStatus(`Password reset simulated for ${resetUsername} (Demo Mode).`);
+      setResetPasswordValue("");
+      return;
+    }
     setResetLoading(true);
     try {
       const response = await fetch(`${apiUrl}/api/reset-password`, {
@@ -49,14 +60,16 @@ export default function DatabaseStats({ apiUrl, session }) {
 
   useEffect(() => {
     fetchDbStats();
-  }, []);
+  }, [isDemo]);
 
   return (
     <div style={styles.container}>
       {/* DB CONNECTION BANNER */}
       <section style={styles.bannerCard}>
         <div style={styles.bannerLeft}>
-          <div style={styles.dbIconBadge}>🗄️</div>
+          <div style={{ ...styles.dbIconBadge, color: "var(--text-accent)" }}>
+            <IconDatabase size={22} />
+          </div>
           <div>
             <span style={styles.eyebrow}>RELATIONAL DATA INFRASTRUCTURE</span>
             <h3 style={styles.cardTitle}>MySQL Enterprise Storage Cluster</h3>
@@ -78,8 +91,11 @@ export default function DatabaseStats({ apiUrl, session }) {
             <span style={styles.eyebrow}>SCHEMA & STORAGE TELEMETRY</span>
             <h3 style={styles.cardTitle}>Live Table Partitioning & Record Volume</h3>
           </div>
-          <button onClick={fetchDbStats} style={styles.refreshBtn}>
-            🔄 Refresh Counts
+          <button
+            onClick={fetchDbStats}
+            style={{ ...styles.refreshBtn, display: "inline-flex", alignItems: "center", gap: 6 }}
+          >
+            <IconRefresh size={13} /> Refresh Counts
           </button>
         </div>
 
@@ -95,7 +111,7 @@ export default function DatabaseStats({ apiUrl, session }) {
                       style={{
                         fontSize: 10,
                         fontWeight: 800,
-                        color: isHeavy ? "#55d99a" : "#71b8fa",
+                        color: isHeavy ? "var(--green-text)" : "var(--text-accent)",
                       }}
                     >
                       {isHeavy ? "HIGH VELOCITY" : "CONFIG"}
@@ -137,7 +153,7 @@ export default function DatabaseStats({ apiUrl, session }) {
               {dbData?.users && dbData.users.length > 0 ? (
                 dbData.users.map((u) => (
                   <tr key={u.user_id} style={styles.tr}>
-                    <td style={{ ...styles.td, fontFamily: "monospace", color: "#71b8fa" }}>
+                    <td style={{ ...styles.td, fontFamily: "monospace", color: "var(--text-accent)" }}>
                       USR-{u.user_id}
                     </td>
                     <td style={{ ...styles.td, fontWeight: 750 }}>{u.username}</td>
@@ -148,19 +164,19 @@ export default function DatabaseStats({ apiUrl, session }) {
                           borderRadius: 12,
                           fontSize: 10,
                           fontWeight: 800,
-                          background: u.role === "ADMIN" ? "#1b2c45" : "#1e3328",
-                          color: u.role === "ADMIN" ? "#71b8fa" : "#55d99a",
+                          background: u.role === "ADMIN" ? "var(--admin-badge-bg)" : "var(--warden-badge-bg)",
+                          color: u.role === "ADMIN" ? "var(--text-accent)" : "var(--green-text)",
                         }}
                       >
                         {u.role}
                       </span>
                     </td>
                     <td style={styles.td}>
-                      <span style={{ color: "#55d99a", fontWeight: 700, fontSize: 11 }}>
+                      <span style={{ color: "var(--green-text)", fontWeight: 700, fontSize: 11 }}>
                         ● Active
                       </span>
                     </td>
-                    <td style={{ ...styles.td, color: "#8fa3be", fontSize: 11 }}>
+                    <td style={{ ...styles.td, color: "var(--text-sub-alt)", fontSize: 11 }}>
                       {u.created_at ? new Date(u.created_at).toLocaleString() : "--"}
                     </td>
                   </tr>
@@ -229,8 +245,8 @@ const styles = {
     gap: 24,
   },
   bannerCard: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "20px 24px",
     display: "flex",
@@ -238,6 +254,7 @@ const styles = {
     alignItems: "center",
     flexWrap: "wrap",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   bannerLeft: {
     display: "flex",
@@ -248,8 +265,8 @@ const styles = {
     width: 48,
     height: 48,
     borderRadius: 12,
-    background: "#13253e",
-    border: "1px solid #284770",
+    background: "var(--bg-card-elevated)",
+    border: "1px solid var(--border-elevated)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -258,25 +275,25 @@ const styles = {
   eyebrow: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#71b8fa",
+    color: "var(--text-accent)",
     letterSpacing: 1.2,
   },
   cardTitle: {
     margin: "3px 0 0",
     fontSize: 17,
     fontWeight: 800,
-    color: "#ffffff",
+    color: "var(--text-strong)",
   },
   bannerSub: {
     margin: "5px 0 0",
     fontSize: 12,
-    color: "#8fa3be",
+    color: "var(--text-sub-alt)",
   },
   codeText: {
-    background: "#142338",
+    background: "var(--bg-code)",
     padding: "2px 6px",
     borderRadius: 4,
-    color: "#a4c4ed",
+    color: "var(--text-code)",
     fontFamily: "monospace",
   },
   healthBadge: {
@@ -285,9 +302,9 @@ const styles = {
     gap: 8,
     padding: "8px 14px",
     borderRadius: 20,
-    background: "#102f27",
-    border: "1px solid #1f6e59",
-    color: "#55d99a",
+    background: "var(--green-bg)",
+    border: "1px solid var(--green-border)",
+    color: "var(--green-text)",
     fontSize: 11,
     fontWeight: 800,
     letterSpacing: 0.6,
@@ -296,17 +313,18 @@ const styles = {
     width: 7,
     height: 7,
     borderRadius: "50%",
-    background: "#55d99a",
-    boxShadow: "0 0 6px #55d99a",
+    background: "var(--green-text)",
+    boxShadow: "0 0 6px var(--green-text)",
   },
   card: {
-    background: "#0c1728",
-    border: "1px solid #1c2e47",
+    background: "var(--bg-card)",
+    border: "1px solid var(--border-card)",
     borderRadius: 12,
     padding: "20px 24px",
     display: "flex",
     flexDirection: "column",
     gap: 16,
+    boxShadow: "var(--shadow-card)",
   },
   cardHeader: {
     display: "flex",
@@ -318,9 +336,9 @@ const styles = {
   refreshBtn: {
     padding: "6px 12px",
     borderRadius: 6,
-    border: "1px solid #2d415e",
-    background: "#162840",
-    color: "#a4c2e6",
+    border: "1px solid var(--border-btn)",
+    background: "var(--bg-edit-btn)",
+    color: "var(--text-link-soft)",
     fontSize: 11,
     fontWeight: 700,
     cursor: "pointer",
@@ -331,8 +349,8 @@ const styles = {
     gap: 14,
   },
   tableTile: {
-    background: "#101d30",
-    border: "1px solid #1f3350",
+    background: "var(--bg-card-inner)",
+    border: "1px solid var(--border-card-inner)",
     borderRadius: 10,
     padding: "14px",
     display: "flex",
@@ -347,14 +365,14 @@ const styles = {
   tableTag: {
     fontSize: 9,
     fontWeight: 800,
-    color: "#6b83a2",
+    color: "var(--text-label)",
     letterSpacing: 0.8,
   },
   tblName: {
     margin: "2px 0 0",
     fontSize: 13,
     fontWeight: 750,
-    color: "#ffffff",
+    color: "var(--text-strong)",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
@@ -368,19 +386,19 @@ const styles = {
   tblCount: {
     fontSize: 18,
     fontWeight: 850,
-    color: "#55d99a",
+    color: "var(--green-text)",
     fontFamily: "monospace",
   },
   tblCountSub: {
     fontSize: 10,
-    color: "#7790b0",
+    color: "var(--text-muted-alt)",
   },
   securityPill: {
     fontSize: 10,
     fontWeight: 800,
-    color: "#71b8fa",
-    background: "rgba(113, 184, 250, 0.08)",
-    border: "1px solid rgba(113, 184, 250, 0.25)",
+    color: "var(--text-accent)",
+    background: "var(--bg-security-pill)",
+    border: "1px solid var(--border-security-pill)",
     padding: "5px 12px",
     borderRadius: 16,
   },
@@ -397,17 +415,17 @@ const styles = {
   },
   resetLabel: {
     fontSize: 12,
-    color: "#c8d4e5",
+    color: "var(--text-reset-label)",
   },
   resetInput: {
     boxSizing: "border-box",
     width: "100%",
     height: 42,
-    border: "1px solid #34465f",
+    border: "1px solid var(--border-input-alt)",
     borderRadius: 8,
     padding: "0 12px",
-    color: "#eef5ff",
-    background: "#0b1424",
+    color: "var(--text-reset-input)",
+    background: "var(--bg-input-alt)",
   },
   resetButton: {
     height: 42,
@@ -421,7 +439,7 @@ const styles = {
   },
   resetStatus: {
     margin: 0,
-    color: "#55d99a",
+    color: "var(--green-text)",
     fontSize: 12,
   },
   tableWrap: {
@@ -433,21 +451,21 @@ const styles = {
     textAlign: "left",
   },
   thRow: {
-    borderBottom: "1px solid #1a2a40",
+    borderBottom: "1px solid var(--border-subtle)",
   },
   th: {
     padding: "10px 12px",
     fontSize: 10,
     fontWeight: 800,
-    color: "#6b83a2",
+    color: "var(--text-label)",
     letterSpacing: 0.8,
   },
   tr: {
-    borderBottom: "1px solid #142033",
+    borderBottom: "1px solid var(--border-row)",
   },
   td: {
     padding: "12px",
     fontSize: 12,
-    color: "#d0deed",
+    color: "var(--text-body)",
   },
 };

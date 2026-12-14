@@ -1,0 +1,95 @@
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:1
+    restart: unless-stopped
+    environment:
+      MTX_PATHS_JUNCTION_CAM_SOURCE: ${CAMERA_RTSP_URL:-publisher}
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "${MEDIA_INGEST_BIND_ADDRESS:-127.0.0.1}:8554:8554/tcp"
+      - "${MEDIA_INGEST_BIND_ADDRESS:-127.0.0.1}:1935:1935/tcp"
+      - "${MEDIA_INGEST_BIND_ADDRESS:-127.0.0.1}:8890:8890/udp"
+      - "127.0.0.1:8888:8888/tcp"
+      - "127.0.0.1:8889:8889/tcp"
+      - "127.0.0.1:8189:8189/udp"
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "127.0.0.1:1883:1883/tcp"
+
+  mysql:
+    image: mysql:8.4
+    profiles: ["database"]
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-traffic_control_db}
+      MYSQL_USER: ${DB_USER:-traffic_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:3307:3306/tcp"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  replay:
+    image: traffic-system-replay:local
+    build:
+      context: ./scripts
+      dockerfile: replay.Dockerfile
+    profiles: ["replay"]
+    restart: unless-stopped
+    depends_on:
+      - mediamtx
+    volumes:
+      - ./uploads:/videos:ro
+    command:
+      - "-hide_banner"
+      - "-loglevel"
+      - "warning"
+      - "-re"
+      - "-stream_loop"
+      - "-1"
+      - "-i"
+      - "/videos/real_traffic_north.mp4"
+      - "-an"
+      - "-c:v"
+      - "copy"
+      - "-f"
+      - "rtsp"
+      - "-rtsp_transport"
+      - "tcp"
+      - "rtsp://mediamtx:8554/junction-cam"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "ffmpeg",
+          "-v",
+          "error",
+          "-rtsp_transport",
+          "tcp",
+          "-i",
+          "rtsp://mediamtx:8554/junction-cam",
+          "-frames:v",
+          "1",
+          "-f",
+          "null",
+          "-",
+        ]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  mysql-data:

@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import "./login.css";
+import ThemeToggle from "./components/ThemeToggle.jsx";
 
-export default function Login({ apiUrl, onAuthenticated }) {
+export default function Login({ apiUrl, onAuthenticated, theme = "dark", onToggleTheme }) {
   const [mode, setMode] = useState("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -81,6 +82,7 @@ export default function Login({ apiUrl, onAuthenticated }) {
       <div className="auth-layout">
         <section className="auth-hero" aria-label="Traffic Control System overview">
           <div className="auth-brand">
+            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
             <div className="auth-mark" aria-hidden="true">
               <svg viewBox="0 0 32 32" width="25" height="25" fill="none">
                 <path d="M10 4h12l5 24H5L10 4z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
@@ -129,6 +131,7 @@ export default function Login({ apiUrl, onAuthenticated }) {
         <section className="auth-panel">
           <form onSubmit={submit} className="auth-card">
             <div className="auth-mobile-brand">
+              <ThemeToggle theme={theme} onToggle={onToggleTheme} />
               <div className="auth-mark" aria-hidden="true">T</div>
               <span>TRAFFIC<span>AI</span></span>
             </div>
@@ -282,6 +285,31 @@ export default function Login({ apiUrl, onAuthenticated }) {
                     : "Submit recovery request"}</span>
               {!submitting && mode === "login" && <span aria-hidden="true">→</span>}
             </button>
+
+            {mode === "login" && (
+              <>
+                <div className="auth-divider"><span>OR</span></div>
+                <button
+                  type="button"
+                  className="auth-demo-btn"
+                  onClick={() =>
+                    onAuthenticated({
+                      access_token: "demo-mode-token",
+                      isDemo: true,
+                      user: { username: "Demo Commander", role: "ADMIN" },
+                    })
+                  }
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+                      <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" />
+                    </svg>
+                    Launch Simulation Preview
+                  </span>
+                  <span className="auth-demo-pill">DEMO MODE</span>
+                </button>
+              </>
+            )}
 
             <div className="auth-links">
               {mode !== "login" && (
